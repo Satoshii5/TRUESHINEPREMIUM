@@ -413,6 +413,21 @@ body{background:var(--ivory)}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 
 
+
+/* Refined partner marks and readable short-stay add-ons */
+.partner{display:flex;align-items:center;gap:22px;min-width:0}
+.partner-logo{width:132px;height:104px;flex:0 0 132px;padding:14px;border:1px solid #e4dccb;border-radius:12px;background:linear-gradient(145deg,#fffefa,#f2eee4);display:flex;align-items:center;justify-content:center;overflow:hidden;box-shadow:inset 0 1px 0 #ffffff,0 5px 16px #102f270c}
+.partner-logo img{display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;object-position:center;transform:none!important;filter:contrast(1.06) saturate(1.04)}
+.partner:hover .partner-logo img{transform:none!important}
+.partner-adrenalin-logo{background:linear-gradient(145deg,#101714,#263b31);border-color:#bca16c;box-shadow:inset 0 0 0 1px #bca16c35}
+.partner-adrenalin-logo span{font-size:clamp(12px,1.3vw,16px);letter-spacing:.07em}
+.partner>div:last-child{min-width:0}
+.shortstay-addon{color:#f0f3ed;border-bottom-color:#ffffff30;font-size:13px;line-height:1.65}
+.shortstay-addon b{color:#e6cf96;font-weight:600}
+.shortstay-note{color:#d5ded6;font-size:11px}
+@media(max-width:850px){.partner{gap:16px}.partner-logo{width:112px;height:92px;flex-basis:112px}}
+@media(max-width:520px){.partner{align-items:flex-start;gap:14px;padding:20px!important}.partner-logo{width:88px;height:78px;flex-basis:88px;padding:9px}.shortstay-addon{font-size:13px}}
+
 /* Short-stay apartment cleaning */
 .shortstay-intro{display:grid;grid-template-columns:1fr 1fr;gap:34px;align-items:stretch;margin-top:35px}.shortstay-visual{min-height:360px;background:linear-gradient(0deg,#0b241f99,#0b241f15),url("https://images.unsplash.com/photo-1611892440504-42a792e24d32?auto=format&fit=crop&w=1200&q=85") center/cover;position:relative}.shortstay-visual:after{content:"Готовность к заселению — под контролем";position:absolute;left:22px;right:22px;bottom:22px;padding:18px;background:#102f27df;color:#fff;font:400 23px/1.2 "Playfair Display",serif}.shortstay-copy{background:var(--paper);border:1px solid var(--line);padding:30px}.shortstay-copy h3{font:400 29px/1.2 "Playfair Display",serif;color:var(--forest);margin:0 0 12px}.shortstay-copy p,.shortstay-copy li{font-size:12px;color:var(--muted);line-height:1.8}.shortstay-copy ul{padding-left:19px;margin:12px 0}.shortstay-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:28px 0}.shortstay-price{background:var(--paper);border:1px solid var(--line);padding:23px 18px;display:flex;flex-direction:column;gap:7px}.shortstay-price strong{font:400 22px "Playfair Display",serif;color:var(--forest)}.shortstay-price b{font:400 30px "Playfair Display",serif;color:#92764a}.shortstay-price span{font-size:10px;color:var(--muted)}.shortstay-details{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:24px 0}.shortstay-detail{border:1px solid #ffffff25;padding:22px;background:#ffffff08}.shortstay-detail strong{display:block;color:#fff;font-size:13px;margin-bottom:7px}.shortstay-detail p{color:#c6d2c8;font-size:11px;line-height:1.75;margin:0}.shortstay-addon-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 28px}.shortstay-addon{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);font-size:12px;color:var(--ink)}.shortstay-addon b{color:#92764a;white-space:nowrap}.shortstay-note{font-size:10px;color:var(--muted);line-height:1.7;margin-top:16px}@media(max-width:850px){.shortstay-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.shortstay-intro{grid-template-columns:1fr}.shortstay-visual{min-height:280px}.shortstay-details{grid-template-columns:1fr}}@media(max-width:520px){.shortstay-grid,.shortstay-addon-grid{grid-template-columns:1fr}.shortstay-copy{padding:22px}}
 </style>
