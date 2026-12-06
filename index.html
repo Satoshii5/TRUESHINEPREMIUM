@@ -658,7 +658,8 @@ if("IntersectionObserver" in window){
  document.querySelectorAll(".section,.trust-item,.service-card,.plan,.partner,.step,.audience-card,.form-card").forEach(el=>{el.classList.add("reveal");observer.observe(el);});
 }
 document.querySelectorAll('a[href*="instagram.com"]').forEach(a=>a.addEventListener("click",()=>trackEvent("instagram_click","Переход в Instagram")));
-window.addEventListener("pagehide",()=>trackEvent("visit_end","Сессия завершена"));
+const tsVisitStartedAt=Date.now();
+window.addEventListener("pagehide",()=>trackEvent("visit_end",String(Math.max(0,Math.round((Date.now()-tsVisitStartedAt)/1000)))));
 })();
 </script>
 <!-- deployment-refresh: 2026-10-25; source main index.html -->
