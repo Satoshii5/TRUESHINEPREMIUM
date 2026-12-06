@@ -525,17 +525,24 @@ body{background:var(--ivory)}
 (function(){
 "use strict";
 const API_ENDPOINT = "https://trueshine-telegram-leads.manjiros471.workers.dev"; // Cloudflare Worker; секреты хранятся только в Cloudflare.
-function trackTrueShineVisit(){
-  try {
-    let sid=sessionStorage.getItem("ts_analytics_session");
-    if(!sid){sid=(crypto.randomUUID?crypto.randomUUID():("ts-"+Date.now()+"-"+Math.random().toString(36).slice(2)));sessionStorage.setItem("ts_analytics_session",sid);}
+const TS_ANALYTICS=(()=>{
+  let sid="",visitorId="",device="unknown",referrerHost="";
+  try{
+    sid=sessionStorage.getItem("ts_analytics_session")||"";
+    if(!sid){sid=crypto.randomUUID?crypto.randomUUID():("ts-"+Date.now()+"-"+Math.random().toString(36).slice(2));sessionStorage.setItem("ts_analytics_session",sid);}
+    visitorId=localStorage.getItem("ts_analytics_visitor")||"";
+    if(!visitorId){visitorId=crypto.randomUUID?crypto.randomUUID():("tv-"+Date.now()+"-"+Math.random().toString(36).slice(2));localStorage.setItem("ts_analytics_visitor",visitorId);}
     const ua=navigator.userAgent||"";
-    const device=/iPad|Tablet/i.test(ua)?"tablet":/Mobi|Android|iPhone/i.test(ua)?"mobile":"desktop";
-    const referrerHost=(()=>{try{return document.referrer?new URL(document.referrer).hostname:"";}catch{return "";}})();
-    fetch(API_ENDPOINT+"/analytics/track",{method:"POST",headers:{"Content-Type":"application/json"},keepalive:true,body:JSON.stringify({sessionId:sid,page:location.pathname,referrerHost,device})}).catch(()=>{});
-  } catch(e) { /* Analytics must never interrupt the website. */ }
-}
-trackTrueShineVisit();
+    device=/iPad|Tablet/i.test(ua)?"tablet":/Mobi|Android|iPhone/i.test(ua)?"mobile":"desktop";
+    referrerHost=(()=>{try{return document.referrer?new URL(document.referrer).hostname:"";}catch{return "";}})();
+  }catch(e){}
+  function send(eventName,detail,page){
+    try{if(!sid)return;fetch(API_ENDPOINT+"/analytics/track",{method:"POST",headers:{"Content-Type":"application/json"},keepalive:true,body:JSON.stringify({sessionId:sid,visitorId,page:page||location.pathname+(location.hash||""),referrerHost,device,eventName:eventName||"",detail:detail||""})}).catch(()=>{});}catch(e){}
+  }
+  send("", "", location.pathname);
+  return {send};
+})();
+const trackEvent=(name,detail,page)=>TS_ANALYTICS.send(name,detail,page);
 
 const $ = id => document.getElementById(id);
 $("year").textContent = new Date().getFullYear();
@@ -570,9 +577,11 @@ function calculate(){
 ["calcType","calcArea","calcCondition","calcFrequency","addonWindows","addonFurniture","addonInside","addonOven","addonFridge","addonBathroomWalls" ,"calcBathroom","chairCount","sofaCount","mattressType"].forEach(id=>{ $(id).addEventListener("input",calculate); $(id).addEventListener("change",calculate); });
 function setService(value){const select=$("leadService");const found=[...select.options].find(o=>o.text===value||o.value===value);if(found)select.value=found.value;else if(value==="standard")select.value="Поддерживающая уборка";else if(value==="general")select.value="Генеральная уборка";else if(value==="post")select.value="Уборка после ремонта";else if(value==="kitchen")select.value="Генеральная уборка кухни";else if(value==="fire")select.value="Уборка после пожара";$("leadDetails").value=$("leadDetails").value||"Расчёт: "+$("calcTotal").textContent+"; "+$("calcBreakdown").textContent;}
 calculate();
+let tsCalcTracked=false;
+["calcType","calcArea","calcCondition","calcFrequency","addonWindows","addonFurniture","addonInside","addonOven","addonFridge","addonBathroomWalls","calcBathroom","chairCount","sofaCount","mattressType"].forEach(id=>$(id).addEventListener("change",()=>{if(!tsCalcTracked){tsCalcTracked=true;trackEvent("calculator_started","Пользователь изменил параметры калькулятора","#calculator");}}));
 document.querySelectorAll("[data-service]").forEach(a=>a.addEventListener("click",()=>setService(a.dataset.service)));
 document.querySelectorAll("[data-sub]").forEach(a=>a.addEventListener("click",()=>{ $("leadService").value="Подписка на уборку";$("leadDetails").value="Интересует подписка: "+a.dataset.sub;}));
-$("calcRequest").addEventListener("click",()=>{setService(labels[$("calcType").value]);$("leadDetails").value="Предварительный расчёт: "+$("calcTotal").textContent+"; "+$("calcBreakdown").textContent; location.hash="#contact";});
+$("calcRequest").addEventListener("click",()=>{trackEvent("calculator_request","Расчёт: "+$("calcTotal").textContent+"; "+$("calcBreakdown").textContent,"#calculator");setService(labels[$("calcType").value]);$("leadDetails").value="Предварительный расчёт: "+$("calcTotal").textContent+"; "+$("calcBreakdown").textContent; location.hash="#contact";});
 const nav=$("navLinks"), menu=$("menuToggle");
 menu.addEventListener("click",()=>{const opened=nav.classList.toggle("open");menu.setAttribute("aria-expanded",String(opened));menu.textContent=opened?"×":"☰";});
 nav.querySelectorAll("a").forEach(a=>a.addEventListener("click",()=>{nav.classList.remove("open");menu.setAttribute("aria-expanded","false");menu.textContent="☰";}));
@@ -582,18 +591,18 @@ async function submitLead(lead,statusId){
  const form=$(statusId)?.closest("form");
  const submitButton=form?.querySelector('button[type="submit"]');
  if(submitButton){submitButton.disabled=true;submitButton.dataset.originalText=submitButton.textContent;submitButton.textContent="Отправляем…";}
- showStatus(statusId,"Отправляем заявку напрямую в Telegram…");
+ trackEvent("lead_started","Форма: "+statusId);\n showStatus(statusId,"Отправляем заявку напрямую в Telegram…");
  try{
   if(!API_ENDPOINT)throw new Error("Не настроен сервер отправки заявок.");
   const res=await fetch(API_ENDPOINT.replace(/\/$/,"")+"/lead",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(lead)});
   const data=await res.json().catch(()=>({}));
   if(!res.ok||!data.ok)throw new Error(data.error||("Ошибка сервера: "+res.status));
-  showStatus(statusId,"Заявка успешно отправлена в Telegram. Спасибо! Мы свяжемся с вами.");
+  trackEvent("lead_sent","Форма: "+statusId);\n  showStatus(statusId,"Заявка успешно отправлена в Telegram. Спасибо! Мы свяжемся с вами.");
   form?.reset();
   return true;
  }catch(e){
   console.error("Lead API error",e);
-  showStatus(statusId,"Не удалось автоматически отправить заявку. Telegram не открывался, заявка не отправлена. Попробуйте ещё раз позже или свяжитесь с нами по телефону +375 25 908-51-27.");
+  trackEvent("lead_failed","Форма: "+statusId);\n  showStatus(statusId,"Не удалось автоматически отправить заявку. Telegram не открывался, заявка не отправлена. Попробуйте ещё раз позже или свяжитесь с нами по телефону +375 25 908-51-27.");
   return false;
  }finally{
   if(submitButton){submitButton.disabled=false;submitButton.textContent=submitButton.dataset.originalText||"Отправить заявку";}
@@ -602,7 +611,7 @@ async function submitLead(lead,statusId){
 $("leadForm").addEventListener("submit",e=>{e.preventDefault();submitLead(buildLead("Клиент", {name:$("leadName").value.trim(),phone:$("leadPhone").value.trim(),audience:$("leadAudience").value,service:$("leadService").value,details:$("leadDetails").value.trim()}),"leadStatus");});
 $("teamForm").addEventListener("submit",e=>{e.preventDefault();submitLead(buildLead("Отклик в команду",{name:$("teamName").value.trim(),phone:$("teamPhone").value.trim(),service:$("teamRole").value,details:$("teamNote").value.trim()}),"teamStatus");});
 const chat=$("chat"),chatLaunch=$("chatLaunch");
-chatLaunch.addEventListener("click",()=>{const open=chat.classList.toggle("open");chatLaunch.setAttribute("aria-expanded",String(open));if(open)$("chatInput").focus();});
+chatLaunch.addEventListener("click",()=>{trackEvent("chat_opened","Открыт помощник");const open=chat.classList.toggle("open");chatLaunch.setAttribute("aria-expanded",String(open));if(open)$("chatInput").focus();});
 $("chatClose").addEventListener("click",()=>{chat.classList.remove("open");chatLaunch.setAttribute("aria-expanded","false");});
 const chatHistory=[];
 function addBubble(text,who){const b=document.createElement("div");b.className="bubble "+who;b.textContent=text;$("chatBody").appendChild(b);$("chatBody").scrollTop=$("chatBody").scrollHeight;return b;}
@@ -626,12 +635,22 @@ async function askAssistant(question){
  addBubble(localAnswer(question),"bot");
  $("chatFoot").textContent="Сейчас работает справочный режим. Подключите Worker и ключ ИИ для свободных ответов.";
 }
-$("chatForm").addEventListener("submit",e=>{e.preventDefault();const input=$("chatInput"),q=input.value.trim();if(!q)return;input.value="";askAssistant(q);});
+$("chatForm").addEventListener("submit",e=>{e.preventDefault();const input=$("chatInput"),q=input.value.trim();if(!q)return;trackEvent("chat_message","Сообщение отправлено помощнику");input.value="";askAssistant(q);});
 $("chatQuick").addEventListener("click",e=>{const q=e.target.dataset.q;if(q)askAssistant(q);});
 function openChatLead(){const f=$("chatLeadForm");f.classList.toggle("open");if(f.classList.contains("open"))$("chatLeadName").focus();}
-$("openChatLead").addEventListener("click",openChatLead);
+$("openChatLead").addEventListener("click",()=>{trackEvent("chat_lead_opened","Открыта форма заявки в чате");openChatLead();});
 $("chatLeadForm").addEventListener("submit",e=>{e.preventDefault();submitLead(buildLead("Заявка из чата",{name:$("chatLeadName").value.trim(),phone:$("chatLeadPhone").value.trim(),service:$("chatLeadService").value,details:$("chatLeadDetails").value.trim()}),"chatLeadStatus");});
-if("IntersectionObserver" in window){const observer=new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting){entry.target.classList.add("visible");observer.unobserve(entry.target);}}),{threshold:.08});document.querySelectorAll(".section,.trust-item,.service-card,.plan,.partner,.step,.audience-card,.form-card").forEach(el=>{el.classList.add("reveal");observer.observe(el);});}
+if("IntersectionObserver" in window){
+ const seenSections=new Set();
+ const observer=new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting){
+  entry.target.classList.add("visible");observer.unobserve(entry.target);
+  const id=entry.target.id||entry.target.className.toString().split(" ")[0];
+  if(id&&!seenSections.has(id)){seenSections.add(id);trackEvent("section_view",id,"#"+id);}
+ }}),{threshold:.18});
+ document.querySelectorAll(".section,.trust-item,.service-card,.plan,.partner,.step,.audience-card,.form-card").forEach(el=>{el.classList.add("reveal");observer.observe(el);});
+}
+document.querySelectorAll('a[href*="instagram.com"]').forEach(a=>a.addEventListener("click",()=>trackEvent("instagram_click","Переход в Instagram")));
+window.addEventListener("pagehide",()=>trackEvent("visit_end","Сессия завершена"));
 })();
 </script>
 <!-- deployment-refresh: 2026-10-25; source main index.html -->
