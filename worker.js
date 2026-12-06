@@ -110,6 +110,38 @@ async function handleTelegramWebhook(request, env, update) {
     }
     return new Response("ok", { status: 200 });
   }
+  const adminIds = String(env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean);
+  if (adminIds.includes(String(message.from.id)) && /^\/setup_analytics(?:@\w+)?$/i.test(text)) {
+    if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) {
+      await sendTelegramChat(env, chatId, "Не хватает настроек TELEGRAM_BOT_TOKEN или TELEGRAM_WEBHOOK_SECRET в Cloudflare.");
+      return new Response("ok", { status: 200 });
+    }
+    const webhookUrl = new URL(request.url).origin + "/telegram/webhook";
+    const webhookResponse = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/setWebhook", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: webhookUrl, secret_token: env.TELEGRAM_WEBHOOK_SECRET, allowed_updates: ["message", "callback_query"] })
+    });
+    const webhookResult = await webhookResponse.json();
+    if (!webhookResponse.ok || !webhookResult.ok) {
+      await sendTelegramChat(env, chatId, "Не удалось обновить webhook Telegram. Проверь настройки бота в Cloudflare.");
+      return new Response("ok", { status: 200 });
+    }
+    const channelId = "-1003450248195";
+    const sent = await sendTelegramChat(env, channelId, "📊 Аналитика TrueShine\nНажми кнопку ниже, чтобы получить свежий отчёт о посещаемости, просмотрах страниц, источниках переходов и действиях на сайте. Отчёт придёт администратору в личный чат.", {
+      inline_keyboard: [[{ text: "📊 Аналитика TrueShine", callback_data: "ts_analytics" }]]
+    });
+    const pinResponse = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/pinChatMessage", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: channelId, message_id: sent.result.message_id, disable_notification: true })
+    });
+    const pinResult = await pinResponse.json();
+    if (!pinResponse.ok || !pinResult.ok) {
+      await sendTelegramChat(env, chatId, "Webhook обновлён, сообщение с кнопкой отправлено в канал, но закрепить его не получилось. Проверь, что бот — администратор канала с правом закреплять сообщения.");
+      return new Response("ok", { status: 200 });
+    }
+    await sendTelegramChat(env, chatId, "Готово! Webhook обновлён, кнопка аналитики опубликована и закреплена в канале. Нажатия будут присылать отчёт только в этот личный чат.");
+    return new Response("ok", { status: 200 });
+  }
   if (message.contact) {
     const contact = message.contact;
     if (!contact.user_id || Number(contact.user_id) !== Number(message.from.id)) {
