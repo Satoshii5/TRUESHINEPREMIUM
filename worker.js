@@ -131,8 +131,33 @@ async function sendDueReminders(env) {
     if (configured > 0 && configured === delivered) await env.DB.prepare("UPDATE orders SET reminder_sent_at=? WHERE id=? AND reminder_sent_at IS NULL").bind(new Date().toISOString(), o.id).run();
   }
 }
-export default {
-  async scheduled(controller, env, ctx) { ctx.waitUntil(sendDueReminders(env)); },
+
+async function ensureAnalyticsTables(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_events (id TEXT PRIMARY KEY, session_hash TEXT NOT NULL, page TEXT NOT NULL, referrer_host TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT 'unknown', created_at TEXT NOT NULL)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_analytics_created ON analytics_events(created_at)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_analytics_session ON analytics_events(session_hash,created_at)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_reports (report_hour TEXT PRIMARY KEY, sent_at TEXT NOT NULL)").run();
+}
+async function sendAnalyticsHourlyReport(env) {
+  if (!env.DB || !env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
+  await ensureAnalyticsTables(env);
+  const end = new Date();
+  end.setUTCMinutes(0, 0, 0);
+  const start = new Date(end.getTime() - 60 * 60 * 1000);
+  const startIso = start.toISOString(), endIso = end.toISOString(), hourKey = endIso.slice(0, 13);
+  const already = await env.DB.prepare("SELECT report_hour FROM analytics_reports WHERE report_hour=?").bind(hourKey).first();
+  if (already) return;
+  const totals = await env.DB.prepare("SELECT COUNT(*) AS pageviews, COUNT(DISTINCT session_hash) AS sessions FROM analytics_events WHERE created_at>=? AND created_at<?").bind(startIso, endIso).first();
+  const top = await env.DB.prepare("SELECT page,COUNT(*) AS views FROM analytics_events WHERE created_at>=? AND created_at<? GROUP BY page ORDER BY views DESC LIMIT 5").bind(startIso, endIso).all();
+  const views = Number(totals?.pageviews || 0), sessions = Number(totals?.sessions || 0);
+  if (!views) return;
+  const pages = (top.results || []).map((r,i)=>(i+1)+". "+r.page+" — "+r.views).join("\n");
+  const message = "📊 TRUE SHINE — посещаемость за час\nПериод: "+start.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+"–"+end.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+" (Минск)\nПросмотры: "+views+"\nСессии: "+sessions+"\n\nПопулярные страницы:\n"+(pages||"Нет данных");
+  await sendTelegram(env, message);
+  await env.DB.prepare("INSERT OR IGNORE INTO analytics_reports (report_hour,sent_at) VALUES (?,?)").bind(hourKey,new Date().toISOString()).run();
+}
+\nexport default {
+  async scheduled(controller, env, ctx) { ctx.waitUntil(Promise.allSettled([sendDueReminders(env), sendAnalyticsHourlyReport(env)])); },
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(origin) });
@@ -181,7 +206,30 @@ export default {
         return json({ error: "AI temporarily unavailable" }, 502, origin);
       }
     }
-    if (url.pathname.endsWith("/lead")) {
+
+    if (url.pathname === "/analytics/track" && request.method === "POST") {
+      if (!env.DB) return json({ error: "Analytics storage is unavailable" }, 503, origin);
+      try {
+        const rate = await checkRateLimit(env, request, "analytics", 120, 60 * 60 * 1000);
+        if (!rate.allowed) return json({ error: "Rate limit exceeded" }, 429, origin);
+        const sessionId = String(body.sessionId || "").slice(0, 80);
+        if (!/^[a-zA-Z0-9-]{16,80}$/.test(sessionId)) return json({ error: "Invalid session" }, 400, origin);
+        const page = String(body.page || "/").replace(/[\\u0000-\\u001f\\u007f]/g, "").slice(0, 180);
+        const referrerHost = String(body.referrerHost || "").replace(/[^a-zA-Z0-9.-]/g, "").slice(0, 120);
+        const device = ["mobile","desktop","tablet","unknown"].includes(body.device) ? body.device : "unknown";
+        if (!page.startsWith("/") || page.startsWith("//")) return json({ error: "Invalid page" }, 400, origin);
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionId));
+        const sessionHash = Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
+        await ensureAnalyticsTables(env);
+        await env.DB.prepare("INSERT INTO analytics_events (id,session_hash,page,referrer_host,device,created_at) VALUES (?,?,?,?,?,?)")
+          .bind(crypto.randomUUID(),sessionHash,page,referrerHost,device,new Date().toISOString()).run();
+        return json({ ok: true }, 202, origin);
+      } catch (error) {
+        console.error("[TrueShine] Analytics tracking failed", { message: String(error?.message || "unknown").slice(0, 200) });
+        return json({ error: "Analytics temporarily unavailable" }, 503, origin);
+      }
+    }
+\n    if (url.pathname.endsWith("/lead")) {
       try {
         const rate = await checkRateLimit(env, request, "lead", 8, 10 * 60 * 1000);
         if (!rate.allowed) return json({ error: "Слишком много заявок с этого подключения. Повторите через " + rate.retryAfter + " сек." }, 429, origin);
@@ -513,7 +561,20 @@ export default {
           if (!response.ok || !result.ok) return json({ error: "Telegram rejected the webhook configuration. Check bot token and secret format." }, 502, origin);
           return json({ ok: true, message: "Telegram webhook connected." }, 200, origin);
         }
-        if (url.pathname === "/crm/customers" && request.method === "GET") {
+
+        if (url.pathname === "/crm/analytics" && request.method === "GET") {
+          await ensureAnalyticsTables(env);
+          const period = url.searchParams.get("period") || "7d";
+          const days = period === "1d" ? 1 : period === "30d" ? 30 : 7;
+          const since = new Date(Date.now() - days * 86400000).toISOString();
+          const totals = await env.DB.prepare("SELECT COUNT(*) AS pageviews,COUNT(DISTINCT session_hash) AS sessions FROM analytics_events WHERE created_at>=?").bind(since).first();
+          const daily = await env.DB.prepare("SELECT substr(created_at,1,10) AS day,COUNT(*) AS views,COUNT(DISTINCT session_hash) AS sessions FROM analytics_events WHERE created_at>=? GROUP BY substr(created_at,1,10) ORDER BY day").bind(since).all();
+          const pages = await env.DB.prepare("SELECT page,COUNT(*) AS views FROM analytics_events WHERE created_at>=? GROUP BY page ORDER BY views DESC LIMIT 10").bind(since).all();
+          const sources = await env.DB.prepare("SELECT CASE WHEN referrer_host='' THEN 'Прямые переходы' ELSE referrer_host END AS source,COUNT(*) AS views FROM analytics_events WHERE created_at>=? GROUP BY referrer_host ORDER BY views DESC LIMIT 10").bind(since).all();
+          const devices = await env.DB.prepare("SELECT device,COUNT(*) AS views FROM analytics_events WHERE created_at>=? GROUP BY device ORDER BY views DESC").bind(since).all();
+          return json({ period, pageviews:Number(totals?.pageviews||0), sessions:Number(totals?.sessions||0), daily:daily.results||[], pages:pages.results||[], sources:sources.results||[], devices:devices.results||[] },200,origin);
+        }
+\n        if (url.pathname === "/crm/customers" && request.method === "GET") {
           const result = await env.DB.prepare("SELECT id,name,phone,email,telegram_chat_id,language,notes,sms_consent,points,paid_orders,client_status,discount_percent,created_at,updated_at FROM customers ORDER BY created_at DESC LIMIT 1000").all();
           const customers = (result.results || []).map(c => ({...c, sms_consent: !!c.sms_consent, tier: Number(c.paid_orders)>=10?"VIP":Number(c.paid_orders)>=3?"Silver":"Start"}));
           const counts = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM orders) AS ordersCount, (SELECT COUNT(*) FROM sms_outbox WHERE status='queued') AS smsQueued").first();
