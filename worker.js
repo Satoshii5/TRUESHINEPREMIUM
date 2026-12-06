@@ -156,6 +156,7 @@ async function sendAnalyticsHourlyReport(env) {
   const visits=await env.DB.prepare("SELECT COUNT(DISTINCT visitor_hash) AS visitors,COUNT(DISTINCT CASE WHEN v.first_seen>=? AND v.first_seen<? THEN v.visitor_hash END) AS new_visitors,COUNT(DISTINCT CASE WHEN v.first_seen<? THEN v.visitor_hash END) AS returning_visitors FROM analytics_visits a JOIN analytics_visitors v ON v.visitor_hash=a.visitor_hash WHERE a.created_at>=? AND a.created_at<?").bind(startIso,endIso,startIso,startIso,endIso).first();
   const top=await env.DB.prepare("SELECT page,COUNT(*) AS views FROM analytics_events WHERE created_at>=? AND created_at<? GROUP BY page ORDER BY views DESC LIMIT 8").bind(startIso,endIso).all();
   const actions=await env.DB.prepare("SELECT event_name,COUNT(*) AS amount FROM analytics_activity WHERE created_at>=? AND created_at<? GROUP BY event_name ORDER BY amount DESC LIMIT 12").bind(startIso,endIso).all();
+  const sections=await env.DB.prepare("SELECT detail,COUNT(*) AS amount FROM analytics_activity WHERE event_name='section_view' AND created_at>=? AND created_at<? GROUP BY detail ORDER BY amount DESC LIMIT 10").bind(startIso,endIso).all();
   const sources=await env.DB.prepare("SELECT CASE WHEN referrer_host='' THEN 'Прямые' WHEN lower(referrer_host) LIKE '%google%' THEN 'Google' WHEN lower(referrer_host) LIKE '%instagram%' THEN 'Instagram' WHEN lower(referrer_host) LIKE '%facebook%' THEN 'Facebook' ELSE referrer_host END AS source,COUNT(*) AS amount FROM analytics_events WHERE created_at>=? AND created_at<? GROUP BY source ORDER BY amount DESC LIMIT 6").bind(startIso,endIso).all();
   const devices=await env.DB.prepare("SELECT device,COUNT(*) AS amount FROM analytics_events WHERE created_at>=? AND created_at<? GROUP BY device ORDER BY amount DESC").bind(startIso,endIso).all();
   const views=Number(totals?.pageviews||0), sessions=Number(totals?.sessions||0), activityCount=(actions.results||[]).reduce((n,x)=>n+Number(x.amount||0),0);
@@ -163,9 +164,10 @@ async function sendAnalyticsHourlyReport(env) {
   const fmt=(rows,fn)=>rows.length?rows.map((r,i)=>fn(r,i)).join("\n"):"—";
   const pageText=fmt(top.results||[],(r,i)=>(i+1)+". "+r.page+" — "+r.views);
   const actionText=fmt(actions.results||[],r=>"• "+r.event_name+" — "+r.amount);
+  const sectionText=fmt(sections.results||[],r=>"• "+r.detail+" — "+r.amount);
   const sourceText=fmt(sources.results||[],r=>"• "+r.source+" — "+r.amount);
   const deviceText=fmt(devices.results||[],r=>"• "+r.device+" — "+r.amount);
-  const message="📊 TRUE SHINE — ОТЧЁТ ПО САЙТУ\nПериод: "+start.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+"–"+end.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+" (Минск)\n\n👥 Посещаемость\nПросмотры страниц: "+views+"\nСессии: "+sessions+"\nУникальные посетители: "+Number(visits?.visitors||0)+"\nНовые: "+Number(visits?.new_visitors||0)+" · Вернувшиеся: "+Number(visits?.returning_visitors||0)+"\n\n👀 Что смотрели\n"+pageText+"\n\n🖱 Действия на сайте\n"+actionText+"\n\n🌐 Источники переходов\n"+sourceText+"\n\n📱 Устройства\n"+deviceText;
+  const message="📊 TRUE SHINE — ОТЧЁТ ПО САЙТУ\nПериод: "+start.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+"–"+end.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+" (Минск)\n\n👥 Посещаемость\nПросмотры страниц: "+views+"\nСессии: "+sessions+"\nУникальные посетители: "+Number(visits?.visitors||0)+"\nНовые: "+Number(visits?.new_visitors||0)+" · Вернувшиеся: "+Number(visits?.returning_visitors||0)+"\n\n👀 Что смотрели\n"+pageText+"\n\n📍 Разделы, которые открывали\n"+sectionText+"\n\n🖱 Действия на сайте\n"+actionText+"\n\n🌐 Источники переходов\n"+sourceText+"\n\n📱 Устройства\n"+deviceText;
   await sendTelegram(env,message);
   await env.DB.prepare("INSERT OR IGNORE INTO analytics_reports (report_hour,sent_at) VALUES (?,?)").bind(hourKey,new Date().toISOString()).run();
 }
