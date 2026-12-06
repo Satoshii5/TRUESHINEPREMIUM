@@ -524,7 +524,19 @@ body{background:var(--ivory)}
 <script>
 (function(){
 "use strict";
-const API_ENDPOINT = "https://trueshine-telegram-leads.manjiros471.workers.dev"; // Cloudflare Worker; секреты хранятся только в Cloudflare.
+const API_ENDPOINT = "https://trueshine-telegram-leads.manjiros471.workers.dev"; // Cloudflare Worker; секреты хранятся только в Cloudflare.\n
+function trackTrueShineVisit(){
+  try {
+    let sid=sessionStorage.getItem("ts_analytics_session");
+    if(!sid){sid=(crypto.randomUUID?crypto.randomUUID():("ts-"+Date.now()+"-"+Math.random().toString(36).slice(2)));sessionStorage.setItem("ts_analytics_session",sid);}
+    const ua=navigator.userAgent||"";
+    const device=/iPad|Tablet/i.test(ua)?"tablet":/Mobi|Android|iPhone/i.test(ua)?"mobile":"desktop";
+    const referrerHost=(()=>{try{return document.referrer?new URL(document.referrer).hostname:"";}catch{return "";}})();
+    fetch(API_ENDPOINT+"/analytics/track",{method:"POST",headers:{"Content-Type":"application/json"},keepalive:true,body:JSON.stringify({sessionId:sid,page:location.pathname,referrerHost,device})}).catch(()=>{});
+  } catch(e) { /* Analytics must never interrupt the website. */ }
+}
+trackTrueShineVisit();
+
 const $ = id => document.getElementById(id);
 $("year").textContent = new Date().getFullYear();
 const rates = {express:2.75,standard:3.1875,general:5.25,post:6.5,kitchen:0,fire:6.25};
