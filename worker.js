@@ -80,9 +80,10 @@ async function handleTelegramWebhook(request, env, update) {
   const text = String(message.text || "").trim();
   const start = /^\/start(?:@\w+)?(?:\s|$)/i.test(text);
   if (start) {
+    const telegramId = String(message.from.id);
+    const username = message.from.username ? " (@" + message.from.username + ")" : "";
     await sendTelegramChat(env, chatId,
-      "Здравствуйте! Чтобы связать Telegram с вашим аккаунтом TrueShine, нажмите кнопку «Поделиться номером». Номер должен совпадать с указанным при оформлении заказа.",
-      { keyboard: [[{ text: "Поделиться моим номером", request_contact: true }]], resize_keyboard: true, one_time_keyboard: true }
+      "Ваш Telegram ID: " + telegramId + username + "\\n\\nОтправьте мне этот числовой ID в чате ChatGPT. Не пересылайте его в публичные чаты и каналы."
     );
     return new Response("ok", { status: 200 });
   }
