@@ -136,24 +136,37 @@ async function ensureAnalyticsTables(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_events (id TEXT PRIMARY KEY, session_hash TEXT NOT NULL, page TEXT NOT NULL, referrer_host TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT 'unknown', created_at TEXT NOT NULL)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_analytics_created ON analytics_events(created_at)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_analytics_session ON analytics_events(session_hash,created_at)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_activity (id TEXT PRIMARY KEY, session_hash TEXT NOT NULL, event_name TEXT NOT NULL, page TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_analytics_activity_created ON analytics_activity(created_at)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_analytics_activity_session ON analytics_activity(session_hash,created_at)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_visits (id TEXT PRIMARY KEY, session_hash TEXT NOT NULL, visitor_hash TEXT NOT NULL, created_at TEXT NOT NULL)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_analytics_visits_created ON analytics_visits(created_at)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_visitors (visitor_hash TEXT PRIMARY KEY, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_reports (report_hour TEXT PRIMARY KEY, sent_at TEXT NOT NULL)").run();
 }
 async function sendAnalyticsHourlyReport(env) {
   if (!env.DB || !env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
   await ensureAnalyticsTables(env);
-  const end = new Date();
-  end.setUTCMinutes(0, 0, 0);
-  const start = new Date(end.getTime() - 60 * 60 * 1000);
-  const startIso = start.toISOString(), endIso = end.toISOString(), hourKey = endIso.slice(0, 13);
-  const already = await env.DB.prepare("SELECT report_hour FROM analytics_reports WHERE report_hour=?").bind(hourKey).first();
-  if (already) return;
-  const totals = await env.DB.prepare("SELECT COUNT(*) AS pageviews, COUNT(DISTINCT session_hash) AS sessions FROM analytics_events WHERE created_at>=? AND created_at<?").bind(startIso, endIso).first();
-  const top = await env.DB.prepare("SELECT page,COUNT(*) AS views FROM analytics_events WHERE created_at>=? AND created_at<? GROUP BY page ORDER BY views DESC LIMIT 5").bind(startIso, endIso).all();
-  const views = Number(totals?.pageviews || 0), sessions = Number(totals?.sessions || 0);
-  if (!views) return;
-  const pages = (top.results || []).map((r,i)=>(i+1)+". "+r.page+" — "+r.views).join("\n");
-  const message = "📊 TRUE SHINE — посещаемость за час\nПериод: "+start.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+"–"+end.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+" (Минск)\nПросмотры: "+views+"\nСессии: "+sessions+"\n\nПопулярные страницы:\n"+(pages||"Нет данных");
-  await sendTelegram(env, message);
+  const end = new Date(); end.setUTCMinutes(0,0,0);
+  const start = new Date(end.getTime()-60*60*1000);
+  const startIso=start.toISOString(), endIso=end.toISOString(), hourKey=endIso.slice(0,13);
+  const already=await env.DB.prepare("SELECT report_hour FROM analytics_reports WHERE report_hour=?").bind(hourKey).first();
+  if(already) return;
+  const totals=await env.DB.prepare("SELECT COUNT(*) AS pageviews,COUNT(DISTINCT session_hash) AS sessions FROM analytics_events WHERE created_at>=? AND created_at<?").bind(startIso,endIso).first();
+  const visits=await env.DB.prepare("SELECT COUNT(DISTINCT visitor_hash) AS visitors,COUNT(DISTINCT CASE WHEN v.first_seen>=? AND v.first_seen<? THEN v.visitor_hash END) AS new_visitors,COUNT(DISTINCT CASE WHEN v.first_seen<? THEN v.visitor_hash END) AS returning_visitors FROM analytics_visits a JOIN analytics_visitors v ON v.visitor_hash=a.visitor_hash WHERE a.created_at>=? AND a.created_at<?").bind(startIso,endIso,startIso,startIso,endIso).first();
+  const top=await env.DB.prepare("SELECT page,COUNT(*) AS views FROM analytics_events WHERE created_at>=? AND created_at<? GROUP BY page ORDER BY views DESC LIMIT 8").bind(startIso,endIso).all();
+  const actions=await env.DB.prepare("SELECT event_name,COUNT(*) AS amount FROM analytics_activity WHERE created_at>=? AND created_at<? GROUP BY event_name ORDER BY amount DESC LIMIT 12").bind(startIso,endIso).all();
+  const sources=await env.DB.prepare("SELECT CASE WHEN referrer_host='' THEN 'Прямые' WHEN lower(referrer_host) LIKE '%google%' THEN 'Google' WHEN lower(referrer_host) LIKE '%instagram%' THEN 'Instagram' WHEN lower(referrer_host) LIKE '%facebook%' THEN 'Facebook' ELSE referrer_host END AS source,COUNT(*) AS amount FROM analytics_events WHERE created_at>=? AND created_at<? GROUP BY source ORDER BY amount DESC LIMIT 6").bind(startIso,endIso).all();
+  const devices=await env.DB.prepare("SELECT device,COUNT(*) AS amount FROM analytics_events WHERE created_at>=? AND created_at<? GROUP BY device ORDER BY amount DESC").bind(startIso,endIso).all();
+  const views=Number(totals?.pageviews||0), sessions=Number(totals?.sessions||0), activityCount=(actions.results||[]).reduce((n,x)=>n+Number(x.amount||0),0);
+  if(!views && !activityCount) return;
+  const fmt=(rows,fn)=>rows.length?rows.map((r,i)=>fn(r,i)).join("\n"):"—";
+  const pageText=fmt(top.results||[],(r,i)=>(i+1)+". "+r.page+" — "+r.views);
+  const actionText=fmt(actions.results||[],r=>"• "+r.event_name+" — "+r.amount);
+  const sourceText=fmt(sources.results||[],r=>"• "+r.source+" — "+r.amount);
+  const deviceText=fmt(devices.results||[],r=>"• "+r.device+" — "+r.amount);
+  const message="📊 TRUE SHINE — ОТЧЁТ ПО САЙТУ\nПериод: "+start.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+"–"+end.toLocaleString("ru-RU",{timeZone:"Europe/Minsk"})+" (Минск)\n\n👥 Посещаемость\nПросмотры страниц: "+views+"\nСессии: "+sessions+"\nУникальные посетители: "+Number(visits?.visitors||0)+"\nНовые: "+Number(visits?.new_visitors||0)+" · Вернувшиеся: "+Number(visits?.returning_visitors||0)+"\n\n👀 Что смотрели\n"+pageText+"\n\n🖱 Действия на сайте\n"+actionText+"\n\n🌐 Источники переходов\n"+sourceText+"\n\n📱 Устройства\n"+deviceText;
+  await sendTelegram(env,message);
   await env.DB.prepare("INSERT OR IGNORE INTO analytics_reports (report_hour,sent_at) VALUES (?,?)").bind(hourKey,new Date().toISOString()).run();
 }
 export default {
@@ -212,18 +225,28 @@ export default {
       try {
         const rate = await checkRateLimit(env, request, "analytics", 120, 60 * 60 * 1000);
         if (!rate.allowed) return json({ error: "Rate limit exceeded" }, 429, origin);
-        const sessionId = String(body.sessionId || "").slice(0, 80);
-        if (!/^[a-zA-Z0-9-]{16,80}$/.test(sessionId)) return json({ error: "Invalid session" }, 400, origin);
-        const page = String(body.page || "/").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 180);
-        const referrerHost = String(body.referrerHost || "").replace(/[^a-zA-Z0-9.-]/g, "").slice(0, 120);
-        const device = ["mobile","desktop","tablet","unknown"].includes(body.device) ? body.device : "unknown";
-        if (!page.startsWith("/") || page.startsWith("//")) return json({ error: "Invalid page" }, 400, origin);
-        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sessionId));
-        const sessionHash = Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
+        const sessionId=String(body.sessionId||"").slice(0,80);
+        if(!/^[a-zA-Z0-9-]{16,80}$/.test(sessionId)) return json({error:"Invalid session"},400,origin);
+        const page=String(body.page||"/").replace(/[\u0000-\u001f\u007f]/g,"").slice(0,180);
+        if(!page.startsWith("/")||page.startsWith("//")) return json({error:"Invalid page"},400,origin);
+        const referrerHost=String(body.referrerHost||"").replace(/[^a-zA-Z0-9.-]/g,"").slice(0,120);
+        const device=["mobile","desktop","tablet","unknown"].includes(body.device)?body.device:"unknown";
+        const visitorId=String(body.visitorId||sessionId).slice(0,80);
+        if(!/^[a-zA-Z0-9-]{16,80}$/.test(visitorId)) return json({error:"Invalid visitor"},400,origin);
+        const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value)))).map(b=>b.toString(16).padStart(2,"0")).join("");
+        const sessionHash=await hash(sessionId), visitorHash=await hash(visitorId), now=new Date().toISOString();
         await ensureAnalyticsTables(env);
-        await env.DB.prepare("INSERT INTO analytics_events (id,session_hash,page,referrer_host,device,created_at) VALUES (?,?,?,?,?,?)")
-          .bind(crypto.randomUUID(),sessionHash,page,referrerHost,device,new Date().toISOString()).run();
-        return json({ ok: true }, 202, origin);
+        if(body.eventName){
+          const eventName=String(body.eventName).replace(/[^a-zA-Z0-9_-]/g,"").slice(0,50);
+          const detail=String(body.detail||"").replace(/[\u0000-\u001f\u007f]/g," ").slice(0,180);
+          if(!eventName) return json({error:"Invalid event"},400,origin);
+          await env.DB.prepare("INSERT INTO analytics_activity (id,session_hash,event_name,page,detail,created_at) VALUES (?,?,?,?,?,?)").bind(crypto.randomUUID(),sessionHash,eventName,page,detail,now).run();
+        } else {
+          await env.DB.prepare("INSERT INTO analytics_events (id,session_hash,page,referrer_host,device,created_at) VALUES (?,?,?,?,?,?)").bind(crypto.randomUUID(),sessionHash,page,referrerHost,device,now).run();
+          await env.DB.prepare("INSERT INTO analytics_visits (id,session_hash,visitor_hash,created_at) VALUES (?,?,?,?)").bind(crypto.randomUUID(),sessionHash,visitorHash,now).run();
+          await env.DB.prepare("INSERT INTO analytics_visitors (visitor_hash,first_seen,last_seen) VALUES (?,?,?) ON CONFLICT(visitor_hash) DO UPDATE SET last_seen=excluded.last_seen").bind(visitorHash,now,now).run();
+        }
+        return json({ok:true},202,origin);
       } catch (error) {
         console.error("[TrueShine] Analytics tracking failed", { message: String(error?.message || "unknown").slice(0, 200) });
         return json({ error: "Analytics temporarily unavailable" }, 503, origin);
