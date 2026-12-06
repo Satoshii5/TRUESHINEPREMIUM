@@ -537,7 +537,7 @@ const TS_ANALYTICS=(()=>{
     referrerHost=(()=>{try{return document.referrer?new URL(document.referrer).hostname:"";}catch{return "";}})();
   }catch(e){}
   function send(eventName,detail,page){
-    try{if(!sid)return;fetch(API_ENDPOINT+"/analytics/track",{method:"POST",headers:{"Content-Type":"application/json"},keepalive:true,body:JSON.stringify({sessionId:sid,visitorId,page:page||location.pathname+(location.hash||""),referrerHost,device,eventName:eventName||"",detail:detail||""})}).catch(()=>{});}catch(e){}
+    try{if(!sid)return;fetch(API_ENDPOINT+"/analytics/track",{method:"POST",headers:{"Content-Type":"application/json"},keepalive:true,body:JSON.stringify({sessionId:sid,visitorId,page:safePage,referrerHost,device,eventName:eventName||"",detail:detail||""})}).catch(()=>{});}catch(e){}
   }
   send("", "", location.pathname);
   return {send};
@@ -591,18 +591,21 @@ async function submitLead(lead,statusId){
  const form=$(statusId)?.closest("form");
  const submitButton=form?.querySelector('button[type="submit"]');
  if(submitButton){submitButton.disabled=true;submitButton.dataset.originalText=submitButton.textContent;submitButton.textContent="Отправляем…";}
- trackEvent("lead_started","Форма: "+statusId);\n showStatus(statusId,"Отправляем заявку напрямую в Telegram…");
+ trackEvent("lead_started","Форма: "+statusId);
+ showStatus(statusId,"Отправляем заявку напрямую в Telegram…");
  try{
   if(!API_ENDPOINT)throw new Error("Не настроен сервер отправки заявок.");
   const res=await fetch(API_ENDPOINT.replace(/\/$/,"")+"/lead",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(lead)});
   const data=await res.json().catch(()=>({}));
   if(!res.ok||!data.ok)throw new Error(data.error||("Ошибка сервера: "+res.status));
-  trackEvent("lead_sent","Форма: "+statusId);\n  showStatus(statusId,"Заявка успешно отправлена в Telegram. Спасибо! Мы свяжемся с вами.");
+  trackEvent("lead_sent","Форма: "+statusId);
+  showStatus(statusId,"Заявка успешно отправлена в Telegram. Спасибо! Мы свяжемся с вами.");
   form?.reset();
   return true;
  }catch(e){
   console.error("Lead API error",e);
-  trackEvent("lead_failed","Форма: "+statusId);\n  showStatus(statusId,"Не удалось автоматически отправить заявку. Telegram не открывался, заявка не отправлена. Попробуйте ещё раз позже или свяжитесь с нами по телефону +375 25 908-51-27.");
+  trackEvent("lead_failed","Форма: "+statusId);
+  showStatus(statusId,"Не удалось автоматически отправить заявку. Telegram не открывался, заявка не отправлена. Попробуйте ещё раз позже или свяжитесь с нами по телефону +375 25 908-51-27.");
   return false;
  }finally{
   if(submitButton){submitButton.disabled=false;submitButton.textContent=submitButton.dataset.originalText||"Отправить заявку";}
