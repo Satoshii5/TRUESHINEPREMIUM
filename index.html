@@ -537,7 +537,12 @@ const TS_ANALYTICS=(()=>{
     referrerHost=(()=>{try{return document.referrer?new URL(document.referrer).hostname:"";}catch{return "";}})();
   }catch(e){}
   function send(eventName,detail,page){
-    try{if(!sid)return;fetch(API_ENDPOINT+"/analytics/track",{method:"POST",headers:{"Content-Type":"application/json"},keepalive:true,body:JSON.stringify({sessionId:sid,visitorId,page:safePage,referrerHost,device,eventName:eventName||"",detail:detail||""})}).catch(()=>{});}catch(e){}
+    try{
+      if(!sid)return;
+      const rawPage=page||location.pathname+(location.hash||"");
+      const safePage=rawPage.startsWith("#")?location.pathname+rawPage:rawPage;
+      fetch(API_ENDPOINT+"/analytics/track",{method:"POST",headers:{"Content-Type":"application/json"},keepalive:true,body:JSON.stringify({sessionId:sid,visitorId,page:safePage,referrerHost,device,eventName:eventName||"",detail:detail||""})}).catch(()=>{});
+    }catch(e){}
   }
   send("", "", location.pathname);
   return {send};
