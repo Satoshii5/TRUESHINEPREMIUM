@@ -6,4 +6,6 @@ compatibility_date = "2026-10-24"
 binding = "DB"
 database_name = "trueshine-crm"
 database_id = "23391230-1ee1-4b96-93aa-527379514494"
-\n[triggers]\ncrons = ["0 * * * *"]\n
+
+[triggers]
+crons = ["0 * * * *"]
