@@ -156,7 +156,7 @@ async function sendAnalyticsHourlyReport(env) {
   await sendTelegram(env, message);
   await env.DB.prepare("INSERT OR IGNORE INTO analytics_reports (report_hour,sent_at) VALUES (?,?)").bind(hourKey,new Date().toISOString()).run();
 }
-\nexport default {
+export default {
   async scheduled(controller, env, ctx) { ctx.waitUntil(Promise.allSettled([sendDueReminders(env), sendAnalyticsHourlyReport(env)])); },
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
@@ -229,7 +229,7 @@ async function sendAnalyticsHourlyReport(env) {
         return json({ error: "Analytics temporarily unavailable" }, 503, origin);
       }
     }
-\n    if (url.pathname.endsWith("/lead")) {
+    if (url.pathname.endsWith("/lead")) {
       try {
         const rate = await checkRateLimit(env, request, "lead", 8, 10 * 60 * 1000);
         if (!rate.allowed) return json({ error: "Слишком много заявок с этого подключения. Повторите через " + rate.retryAfter + " сек." }, 429, origin);
@@ -574,7 +574,7 @@ async function sendAnalyticsHourlyReport(env) {
           const devices = await env.DB.prepare("SELECT device,COUNT(*) AS views FROM analytics_events WHERE created_at>=? GROUP BY device ORDER BY views DESC").bind(since).all();
           return json({ period, pageviews:Number(totals?.pageviews||0), sessions:Number(totals?.sessions||0), daily:daily.results||[], pages:pages.results||[], sources:sources.results||[], devices:devices.results||[] },200,origin);
         }
-\n        if (url.pathname === "/crm/customers" && request.method === "GET") {
+        if (url.pathname === "/crm/customers" && request.method === "GET") {
           const result = await env.DB.prepare("SELECT id,name,phone,email,telegram_chat_id,language,notes,sms_consent,points,paid_orders,client_status,discount_percent,created_at,updated_at FROM customers ORDER BY created_at DESC LIMIT 1000").all();
           const customers = (result.results || []).map(c => ({...c, sms_consent: !!c.sms_consent, tier: Number(c.paid_orders)>=10?"VIP":Number(c.paid_orders)>=3?"Silver":"Start"}));
           const counts = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM orders) AS ordersCount, (SELECT COUNT(*) FROM sms_outbox WHERE status='queued') AS smsQueued").first();
