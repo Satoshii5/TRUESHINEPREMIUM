@@ -74,6 +74,23 @@ async function handleTelegramWebhook(request, env, update) {
     return new Response("Forbidden", { status: 403 });
   }
   if (!env.DB) return new Response("Database unavailable", { status: 503 });
+  const callback = update && update.callback_query;
+  if (callback) {
+    const allowed = String(env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean);
+    const userId = String(callback.from?.id || "");
+    if (callback.data === "ts_analytics" && allowed.includes(userId)) {
+      try {
+        await sendOnDemandAnalytics(env, userId);
+        await answerTelegramCallback(env, callback.id, "Отчёт отправлен в личный чат.");
+      } catch (error) {
+        await answerTelegramCallback(env, callback.id, "Не удалось сформировать отчёт. Попробуй позже.");
+        console.error("[TrueShine] On-demand analytics failed", { message: String(error?.message || "unknown").slice(0, 200) });
+      }
+    } else {
+      await answerTelegramCallback(env, callback.id, "Нет доступа.");
+    }
+    return new Response("ok", { status: 200 });
+  }
   const message = update && update.message;
   if (!message || !message.chat || message.chat.type !== "private" || !message.from) return new Response("ok", { status: 200 });
   const chatId = String(message.chat.id);
@@ -81,10 +98,16 @@ async function handleTelegramWebhook(request, env, update) {
   const start = /^\/start(?:@\w+)?(?:\s|$)/i.test(text);
   if (start) {
     const telegramId = String(message.from.id);
-    const username = message.from.username ? " (@" + message.from.username + ")" : "";
-    await sendTelegramChat(env, chatId,
-      "Ваш Telegram ID: " + telegramId + username + "\\n\\nОтправьте мне этот числовой ID в чате ChatGPT. Не пересылайте его в публичные чаты и каналы."
-    );
+    const allowed = String(env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean);
+    if (allowed.includes(telegramId)) {
+      await sendTelegramChat(env, chatId, "Панель TrueShine подключена. Твой Telegram ID: " + telegramId + ". Нажимай кнопку аналитики в канале, чтобы получить свежий отчёт здесь.");
+    } else {
+      await sendTelegramChat(env, chatId, "Добро пожаловать в TrueShine! Чтобы привязать Telegram к своему профилю, нажмите кнопку ниже и поделитесь своим номером телефона.", {
+        keyboard: [[{ text: "📱 Поделиться моим номером", request_contact: true }]],
+        resize_keyboard: true,
+        one_time_keyboard: true
+      });
+    }
     return new Response("ok", { status: 200 });
   }
   if (message.contact) {
@@ -145,6 +168,45 @@ async function ensureAnalyticsTables(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_visitors (visitor_hash TEXT PRIMARY KEY, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS analytics_reports (report_hour TEXT PRIMARY KEY, sent_at TEXT NOT NULL)").run();
 }
+
+async function answerTelegramCallback(env, callbackId, message) {
+  const response = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/answerCallbackQuery", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ callback_query_id: callbackId, text: message, show_alert: false })
+  });
+  const result = await response.json();
+  if (!response.ok || !result.ok) throw new Error("Telegram callback acknowledgement failed");
+}
+async function sendOnDemandAnalytics(env, adminChatId) {
+  if (!env.DB || !env.TELEGRAM_BOT_TOKEN) throw new Error("Analytics dependencies are unavailable");
+  await ensureAnalyticsTables(env);
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const totals = await env.DB.prepare("SELECT COUNT(*) AS pageviews,COUNT(DISTINCT session_hash) AS sessions FROM analytics_events WHERE created_at>=?").bind(since).first();
+  const visitors = await env.DB.prepare("SELECT COUNT(DISTINCT visitor_hash) AS visitors,COUNT(DISTINCT CASE WHEN v.first_seen>=? THEN v.visitor_hash END) AS new_visitors,COUNT(DISTINCT CASE WHEN v.first_seen<? THEN v.visitor_hash END) AS returning_visitors FROM analytics_visits a JOIN analytics_visitors v ON v.visitor_hash=a.visitor_hash WHERE a.created_at>=?").bind(since,since,since).first();
+  const pages = await env.DB.prepare("SELECT page,COUNT(*) AS amount FROM analytics_events WHERE created_at>=? GROUP BY page ORDER BY amount DESC LIMIT 8").bind(since).all();
+  const sources = await env.DB.prepare("SELECT CASE WHEN referrer_host='' THEN 'Прямые переходы' WHEN lower(referrer_host) LIKE '%google%' THEN 'Google' WHEN lower(referrer_host) LIKE '%instagram%' THEN 'Instagram' WHEN lower(referrer_host) LIKE '%facebook%' THEN 'Facebook' ELSE referrer_host END AS source,COUNT(*) AS amount FROM analytics_events WHERE created_at>=? GROUP BY source ORDER BY amount DESC LIMIT 7").bind(since).all();
+  const devices = await env.DB.prepare("SELECT device,COUNT(*) AS amount FROM analytics_events WHERE created_at>=? GROUP BY device ORDER BY amount DESC").bind(since).all();
+  const actions = await env.DB.prepare("SELECT event_name,COUNT(*) AS amount FROM analytics_activity WHERE event_name<>'section_view' AND created_at>=? GROUP BY event_name ORDER BY amount DESC LIMIT 12").bind(since).all();
+  const sections = await env.DB.prepare("SELECT detail,COUNT(*) AS amount FROM analytics_activity WHERE event_name='section_view' AND created_at>=? GROUP BY detail ORDER BY amount DESC LIMIT 8").bind(since).all();
+  const duration = await env.DB.prepare("SELECT AVG(CAST(detail AS INTEGER)) AS avg_seconds FROM analytics_activity WHERE event_name='visit_end' AND created_at>=?").bind(since).first();
+  const leads = await env.DB.prepare("SELECT COUNT(*) AS amount FROM customers WHERE created_at>=?").bind(since).first();
+  const fmt = (rows, fn) => (rows || []).length ? rows.map(fn).join("\n") : "—";
+  const end = new Date();
+  const start = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const msg = "📊 TRUE SHINE — АНАЛИТИКА САЙТА\nПериод: последние 24 часа (Минск)\n" +
+    "С " + start.toLocaleString("ru-RU", { timeZone: "Europe/Minsk" }) + " по " + end.toLocaleString("ru-RU", { timeZone: "Europe/Minsk" }) + "\n\n" +
+    "👥 ПОСЕЩАЕМОСТЬ\nПросмотры страниц: " + Number(totals?.pageviews || 0) + "\nСессии: " + Number(totals?.sessions || 0) +
+    "\nУникальные посетители: " + Number(visitors?.visitors || 0) + "\nНовые: " + Number(visitors?.new_visitors || 0) + " · Вернувшиеся: " + Number(visitors?.returning_visitors || 0) +
+    "\nСредняя длительность: " + (duration?.avg_seconds ? Math.round(Number(duration.avg_seconds) / 60) + " мин" : "нет данных") +
+    "\n\n👀 ЧТО СМОТРЕЛИ\n" + fmt(pages.results, x => "• " + x.page + " — " + x.amount) +
+    "\n\n📍 РАЗДЕЛЫ\n" + fmt(sections.results, x => "• " + x.detail + " — " + x.amount) +
+    "\n\n🖱 ДЕЙСТВИЯ\n" + fmt(actions.results, x => "• " + x.event_name + " — " + x.amount) +
+    "\n\n🌐 ИСТОЧНИКИ\n" + fmt(sources.results, x => "• " + x.source + " — " + x.amount) +
+    "\n\n📱 УСТРОЙСТВА\n" + fmt(devices.results, x => "• " + x.device + " — " + x.amount) +
+    "\n\n📝 НОВЫЕ ЗАПИСИ В CRM: " + Number(leads?.amount || 0);
+  await sendTelegramChat(env, adminChatId, msg);
+}
+
 async function sendAnalyticsHourlyReport(env) {
   if (!env.DB || !env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
   await ensureAnalyticsTables(env);
@@ -582,11 +644,26 @@ export default {
           const webhookUrl = url.origin + "/telegram/webhook";
           const response = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/setWebhook", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url: webhookUrl, secret_token: env.TELEGRAM_WEBHOOK_SECRET, allowed_updates: ["message"] })
+            body: JSON.stringify({ url: webhookUrl, secret_token: env.TELEGRAM_WEBHOOK_SECRET, allowed_updates: ["message", "callback_query"] })
           });
           const result = await response.json();
           if (!response.ok || !result.ok) return json({ error: "Telegram rejected the webhook configuration. Check bot token and secret format." }, 502, origin);
           return json({ ok: true, message: "Telegram webhook connected." }, 200, origin);
+        }
+
+        if (url.pathname === "/crm/analytics/publish-button" && request.method === "POST") {
+          if (!env.TELEGRAM_BOT_TOKEN) return json({ error: "Telegram bot token is not configured." }, 503, origin);
+          const channelId = "-1003450248195";
+          const sent = await sendTelegramChat(env, channelId, "📊 Аналитика TrueShine\nНажми кнопку ниже, чтобы получить свежий отчёт о посещаемости, просмотрах страниц, источниках переходов и действиях на сайте. Отчёт придёт администратору в личный чат.", {
+            inline_keyboard: [[{ text: "📊 Аналитика TrueShine", callback_data: "ts_analytics" }]]
+          });
+          const pinResponse = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/pinChatMessage", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chat_id: channelId, message_id: sent.result.message_id, disable_notification: true })
+          });
+          const pinResult = await pinResponse.json();
+          if (!pinResponse.ok || !pinResult.ok) return json({ ok: false, message_sent: true, error: "Message was sent but Telegram could not pin it. Check bot administrator permissions." }, 502, origin);
+          return json({ ok: true, message: "Analytics button published and pinned in the channel." }, 200, origin);
         }
 
         if (url.pathname === "/crm/analytics" && request.method === "GET") {
