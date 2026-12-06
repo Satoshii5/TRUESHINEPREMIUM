@@ -214,7 +214,7 @@ export default {
         if (!rate.allowed) return json({ error: "Rate limit exceeded" }, 429, origin);
         const sessionId = String(body.sessionId || "").slice(0, 80);
         if (!/^[a-zA-Z0-9-]{16,80}$/.test(sessionId)) return json({ error: "Invalid session" }, 400, origin);
-        const page = String(body.page || "/").replace(/[\\u0000-\\u001f\\u007f]/g, "").slice(0, 180);
+        const page = String(body.page || "/").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 180);
         const referrerHost = String(body.referrerHost || "").replace(/[^a-zA-Z0-9.-]/g, "").slice(0, 120);
         const device = ["mobile","desktop","tablet","unknown"].includes(body.device) ? body.device : "unknown";
         if (!page.startsWith("/") || page.startsWith("//")) return json({ error: "Invalid page" }, 400, origin);
