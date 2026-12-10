@@ -311,7 +311,7 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
     headers: { "Authorization": "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
     body: JSON.stringify({
       model: env.OPENAI_MODEL || "gpt-4.1-mini",
-      instructions: SYSTEM_PROMPT + "\\n\\nПравила менеджера: веди естественный диалог, задавай по одному уточняющему вопросу. Не подтверждай заказ, дату, время, наличие бригады или окончательную цену. При намерении заказать услугу собери имя, телефон, услугу, площадь, адрес/район и желаемую дату, затем сообщи, что заявка передана менеджеру для подтверждения. Не заявляй, что заказ оформлен или подтверждён до фактического одобрения человеком. Не придумывай цены; если прайс не содержит нужной услуги или цена сомнительна, передай запрос человеку.",
+      instructions: SYSTEM_PROMPT + "\n\nПравила менеджера: веди естественный диалог, задавай по одному уточняющему вопросу. Не подтверждай заказ, дату, время, наличие бригады или окончательную цену. При намерении заказать услугу собери имя, телефон, услугу, площадь, адрес/район и желаемую дату, затем сообщи, что заявка передана менеджеру для подтверждения. Не заявляй, что заказ оформлен или подтверждён до фактического одобрения человеком. Не придумывай цены; если прайс не содержит нужной услуги или цена сомнительна, передай запрос человеку.",
       input: history,
       max_output_tokens: 500
     })
@@ -325,14 +325,12 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
   await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?,?,'outbound',?,?)").bind(crypto.randomUUID(),id,safeChannel,answer,sentAt).run();
   await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(sentAt,id).run();
   const orderIntent = /(заказать|оформить|записать|запишите|нужна уборка|хочу уборку|вызвать клининг|забронировать)/i.test(text);
-  if (orderIntent) {
-    const pending = await env.DB.prepare("SELECT id FROM ai_order_requests WHERE conversation_id=? AND status IN ('awaiting_details','pending_approval') ORDER BY created_at DESC LIMIT 1").bind(id).first();
-    if (!pending) {
-      const requestId = crypto.randomUUID();
-      await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,details,status,created_at,updated_at) VALUES (?,?,?,?,'awaiting_details',?,?)").bind(requestId,id,safeChannel,text,sentAt,sentAt).run();
-    } else {
-      await env.DB.prepare("UPDATE ai_order_requests SET details=substr(details || char(10) || ?,1,4000),updated_at=? WHERE id=?").bind(text,sentAt,pending.id).run();
-    }
+  const pending = await env.DB.prepare("SELECT id FROM ai_order_requests WHERE conversation_id=? AND status IN ('awaiting_details','pending_approval') ORDER BY created_at DESC LIMIT 1").bind(id).first();
+  if (pending) {
+    await env.DB.prepare("UPDATE ai_order_requests SET details=substr(details || char(10) || ?,1,4000),updated_at=? WHERE id=?").bind(text,sentAt,pending.id).run();
+  } else if (orderIntent) {
+    const requestId = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,details,status,created_at,updated_at) VALUES (?,?,?,?,'awaiting_details',?,?)").bind(requestId,id,safeChannel,text,sentAt,sentAt).run();
   }
   return { answer, conversationId: id };
 }
