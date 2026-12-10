@@ -621,7 +621,7 @@ $("teamForm").addEventListener("submit",e=>{e.preventDefault();submitLead(buildL
 const chat=$("chat"),chatLaunch=$("chatLaunch");
 chatLaunch.addEventListener("click",()=>{trackEvent("chat_opened","Открыт помощник");const open=chat.classList.toggle("open");chatLaunch.setAttribute("aria-expanded",String(open));if(open)$("chatInput").focus();});
 $("chatClose").addEventListener("click",()=>{chat.classList.remove("open");chatLaunch.setAttribute("aria-expanded","false");});
-const chatHistory=[];
+const chatHistory=[];const chatConversationId=(()=>{try{let id=sessionStorage.getItem("ts_ai_conversation");if(!id){id=crypto.randomUUID();sessionStorage.setItem("ts_ai_conversation",id);}return id;}catch{return "web_"+Date.now().toString(36)+"_"+Math.random().toString(36).slice(2);}})();const chatVisitorId=(()=>{try{let id=localStorage.getItem("ts_ai_visitor");if(!id){id=crypto.randomUUID();localStorage.setItem("ts_ai_visitor",id);}return id;}catch{return chatConversationId;}})();
 function addBubble(text,who){const b=document.createElement("div");b.className="bubble "+who;b.textContent=text;$("chatBody").appendChild(b);$("chatBody").scrollTop=$("chatBody").scrollHeight;return b;}
 const faq=[
 {re:/услуг|убор|ремонт|пожар|кухн|химчист|ковролин/i,a:"Мы выполняем поддерживающую и генеральную уборку, уборку после ремонта и пожара, генеральную уборку кухни, химчистку мебели, чистку ковролина, комплексный клининг и аутсорсинг персонала."},
@@ -637,7 +637,7 @@ async function askAssistant(question){
  const quick=$("chatQuick");if(quick)quick.style.display="none";
  if(API_ENDPOINT){
   const typing=addBubble("Готовлю ответ…","bot");
-  try{const res=await fetch(API_ENDPOINT.replace(/\/$/,"")+"/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:question,history:chatHistory.slice(-10)})});if(!res.ok)throw new Error("HTTP "+res.status);const data=await res.json();typing.textContent=data.answer||localAnswer(question);chatHistory.push({role:"assistant",content:typing.textContent});$("chatFoot").textContent="ИИ-помощник подключён";return;}
+  try{const res=await fetch(API_ENDPOINT.replace(/\/$/,"")+"/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:question,conversationId:chatConversationId,visitorId:chatVisitorId,history:chatHistory.slice(-10)})});if(!res.ok)throw new Error("HTTP "+res.status);const data=await res.json();typing.textContent=data.answer||localAnswer(question);chatHistory.push({role:"assistant",content:typing.textContent});$("chatFoot").textContent="ИИ-помощник подключён";return;}
   catch(e){console.error("AI endpoint error",e);typing.textContent=localAnswer(question)+"\n\nСейчас подключение к ИИ недоступно; ответил по справочным данным.";$("chatFoot").textContent="Справочный режим: сервер ИИ недоступен";return;}
  }
  addBubble(localAnswer(question),"bot");
