@@ -3,11 +3,11 @@ const ALLOWED_ORIGINS = ["https://satoshii5.github.io", "https://trueshinee.gith
 const SYSTEM_PROMPT = [
   "Ты — вежливый русскоязычный AI-консультант клининговой компании TrueShine в Минске, Беларусь.",
   "Отвечай конкретно и дружелюбно, обычно 2–5 предложений. Не придумывай цены и обещания.",
-  "Цены на сайте — только предварительные ориентиры: экспресс-уборка 2,75 BYN/м² (минимум 88 BYN); поддерживающая 3,75 BYN/м²; генеральная 5,25 BYN/м² (минимум 125 BYN); после ремонта 6,5 BYN/м² (минимум 250 BYN); после пожара 5 BYN/м² (минимум 300 BYN); генеральная уборка кухни от 200 BYN. Подписки: Базовый 291,20 BYN, Комфорт 504,40 BYN, Премиум 928,20 BYN в месяц. Всегда уточняй, что окончательная стоимость подтверждается после уточнения объекта.",
-  "В калькуляторе отдельные процентные дополнительные услуги могут увеличивать расчёт на 20% каждая; фиксированные дополнения рассчитываются отдельно. Не обещай точную смету без данных об объекте и составе работ.",
+  "Не называй конкретные цены, скидки или тарифы по памяти модели. Используй только актуальный утверждённый прайс-лист, переданный сервером в контекст; если прайс недоступен или данные противоречат друг другу, честно скажи, что менеджер уточнит стоимость. Любая названная до осмотра цена является предварительной.",
+  "Не рассчитывай окончательную смету без площади, состояния объекта и состава работ. Не выдумывай надбавки и формулы калькулятора.",
   "Услуги: поддерживающая и генеральная уборка, уборка после ремонта и пожара, генеральная уборка кухни, химчистка мебели, чистка ковролина, комплексный клининг и аутсорсинг персонала.",
   "Телефоны: +375 33 684-88-44 и +375 25 908-51-27. Не утверждай, что заявка уже отправлена, пока сервер не подтвердил отправку.",
-  "Ты — полноценный диалоговый помощник в стиле ChatGPT: учитывай контекст текущего диалога, задавай один уточняющий вопрос, если это необходимо, помогай подобрать услугу и объясняй различия простым языком. Не выдумывай характеристики, наличие свободных бригад, скидки или цены. Если клиент хочет оформить заказ, предложи форму заявки на сайте. Не запрашивай платёжные данные, пароли или чувствительную информацию."
+  "Ты — полноценный диалоговый помощник в стиле ChatGPT: учитывай контекст текущего диалога, задавай один уточняющий вопрос, если это необходимо, помогай подобрать услугу и объясняй различия простым языком. Не выдумывай характеристики, наличие свободных бригад, скидки или цены. Если клиент хочет оформить заказ, собери необходимые данные в диалоге и объясни, что окончательное подтверждение выполняет менеджер. Не запрашивай платёжные данные, пароли или чувствительную информацию."
 ].join("\n");
 
 function corsHeaders(origin) {
@@ -160,7 +160,17 @@ async function handleTelegramWebhook(request, env, update) {
     await sendTelegramChat(env, chatId, "Готово! Telegram привязан к вашему профилю TrueShine. Теперь сюда могут приходить подтверждения заказов, напоминания и уведомления об оплате.", { remove_keyboard: true });
     return new Response("ok", { status: 200 });
   }
-  await sendTelegramChat(env, chatId, "Чтобы привязать аккаунт TrueShine, отправьте /start и нажмите «Поделиться моим номером».");
+  if (text && !text.startsWith("/")) {
+    try {
+      const result = await runAiManager(env, { channel: "telegram", externalUserId: chatId, message: text, conversationId: "telegram_" + chatId.replace(/[^0-9_-]/g, "") , providerMessageId: String(update.update_id || message.message_id || "") });
+      if (!result.duplicate) await sendTelegramChat(env, chatId, result.answer);
+    } catch (error) {
+      console.error("[TrueShine] Telegram AI reply failed", { message: String(error?.message || "unknown").slice(0, 180) });
+      await sendTelegramChat(env, chatId, "Сейчас не получается подготовить ответ. Передал обращение команде TrueShine — пожалуйста, попробуйте немного позже.");
+    }
+    return new Response("ok", { status: 200 });
+  }
+  await sendTelegramChat(env, chatId, "Чтобы начать общение с менеджером TrueShine, отправьте сообщение. Для привязки профиля используйте /start.");
   return new Response("ok", { status: 200 });
 }
 async function notifyCustomer(env, customer, subject, message) {
@@ -267,6 +277,122 @@ async function sendAnalyticsHourlyReport(env) {
   await sendTelegram(env,message);
   await env.DB.prepare("INSERT OR IGNORE INTO analytics_reports (report_hour,sent_at) VALUES (?,?)").bind(hourKey,new Date().toISOString()).run();
 }
+
+async function ensureAiManagerTables(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_conversations (id TEXT PRIMARY KEY, channel TEXT NOT NULL, external_user_id TEXT NOT NULL, customer_id TEXT, status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(channel,external_user_id,id))").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_conversations_identity ON ai_conversations(channel,external_user_id,updated_at)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_messages (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES ai_conversations(id), channel TEXT NOT NULL, direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')), body TEXT NOT NULL, provider_message_id TEXT, created_at TEXT NOT NULL, UNIQUE(channel,provider_message_id))").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation ON ai_messages(conversation_id,created_at)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_order_requests (id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES ai_conversations(id), channel TEXT NOT NULL, customer_name TEXT, phone TEXT, service TEXT, area_m2 REAL, address TEXT, requested_datetime TEXT, details TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'awaiting_details', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, reviewed_by TEXT, reviewed_at TEXT)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_order_requests_status ON ai_order_requests(status,created_at)").run();
+}
+async function runAiManager(env, { channel, externalUserId, message, conversationId, providerMessageId }) {
+  if (!env.DB || !env.OPENAI_API_KEY) throw new Error("AI manager dependencies are unavailable");
+  await ensureAiManagerTables(env);
+  const now = new Date().toISOString();
+  const safeChannel = String(channel || "website").slice(0, 24);
+  const safeExternalId = String(externalUserId || "anonymous").slice(0, 160);
+  let id = String(conversationId || "").slice(0, 80);
+  if (!/^[a-zA-Z0-9_-]{12,80}$/.test(id)) id = crypto.randomUUID();
+  await env.DB.prepare("INSERT OR IGNORE INTO ai_conversations (id,channel,external_user_id,status,created_at,updated_at) VALUES (?,?,?,'open',?,?)").bind(id,safeChannel,safeExternalId,now,now).run();
+  const existing = await env.DB.prepare("SELECT id FROM ai_conversations WHERE id=? AND channel=? AND external_user_id=?").bind(id,safeChannel,safeExternalId).first();
+  if (!existing) throw new Error("Conversation identity mismatch");
+  const text = String(message || "").trim().slice(0,2000);
+  if (!text) throw new Error("Message is empty");
+  let existingInbound = null;
+  if (providerMessageId) {
+    existingInbound = await env.DB.prepare("SELECT id,conversation_id,created_at FROM ai_messages WHERE channel=? AND provider_message_id=? AND direction='inbound'").bind(safeChannel,String(providerMessageId).slice(0,180)).first();
+    if (existingInbound) {
+      const completed = await env.DB.prepare("SELECT id FROM ai_messages WHERE conversation_id=? AND direction='outbound' AND created_at>=? LIMIT 1").bind(existingInbound.conversation_id,existingInbound.created_at).first();
+      if (completed) return { answer: "", conversationId: id, duplicate: true };
+    }
+  }
+  if (!existingInbound) {
+    await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,?,'inbound',?,?,?)").bind(crypto.randomUUID(),id,safeChannel,text,providerMessageId ? String(providerMessageId).slice(0,180) : null,now).run();
+  }
+  const historyRows = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 12").bind(id).all();
+  const history = (historyRows.results || []).reverse().map(row => ({ role: row.direction === "outbound" ? "assistant" : "user", content: row.body }));
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: env.OPENAI_MODEL || "gpt-4.1-mini",
+      instructions: SYSTEM_PROMPT + "\n\nПравила менеджера: веди естественный диалог, задавай по одному уточняющему вопросу. Не подтверждай заказ, дату, время, наличие бригады или окончательную цену. При намерении заказать услугу собери имя, телефон, услугу, площадь, адрес/район и желаемую дату. Не заявляй, что заявка передана менеджеру, заказ оформлен или подтверждён: это можно сказать только после реальной передачи и одобрения человеком. Не придумывай цены; если прайс не содержит нужной услуги или цена сомнительна, передай запрос человеку.",
+      input: history,
+      max_output_tokens: 500
+    })
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error("AI provider request failed: " + response.status);
+  let answer = data.output_text || "";
+  if (!answer && Array.isArray(data.output)) for (const item of data.output) for (const part of (item.content || [])) if (part.type === "output_text") answer += part.text || "";
+  answer = String(answer || "Не удалось подготовить ответ. Передам вопрос менеджеру TrueShine.").slice(0,3500);
+  const sentAt = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?,?,'outbound',?,?)").bind(crypto.randomUUID(),id,safeChannel,answer,sentAt).run();
+  await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(sentAt,id).run();
+  const orderIntent = /(заказать|оформить|записать|запишите|нужна уборка|хочу уборку|вызвать клининг|забронировать)/i.test(text);
+  const pending = await env.DB.prepare("SELECT id FROM ai_order_requests WHERE conversation_id=? AND status IN ('awaiting_details','pending_approval') ORDER BY created_at DESC LIMIT 1").bind(id).first();
+  if (pending) {
+    await env.DB.prepare("UPDATE ai_order_requests SET details=substr(details || char(10) || ?,1,4000),updated_at=? WHERE id=?").bind(text,sentAt,pending.id).run();
+  } else if (orderIntent) {
+    const requestId = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,details,status,created_at,updated_at) VALUES (?,?,?,?,'awaiting_details',?,?)").bind(requestId,id,safeChannel,text,sentAt,sentAt).run();
+  }
+  return { answer, conversationId: id };
+}
+
+
+async function verifyInstagramSignature(rawBody, signatureHeader, secret) {
+  if (!secret || !signatureHeader || !signatureHeader.startsWith("sha256=")) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(rawBody)));
+  const expected = "sha256=" + Array.from(digest).map(b => b.toString(16).padStart(2, "0")).join("");
+  if (expected.length !== signatureHeader.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < expected.length; i++) mismatch |= expected.charCodeAt(i) ^ signatureHeader.charCodeAt(i);
+  return mismatch === 0;
+}
+async function sendInstagramMessage(env, recipientId, text) {
+  if (!env.META_ACCESS_TOKEN || !env.META_IG_USER_ID) throw new Error("Instagram messaging is not configured");
+  const version = String(env.META_GRAPH_API_VERSION || "");
+  if (!/^v\d+\.\d+$/.test(version)) throw new Error("Set a supported META_GRAPH_API_VERSION before enabling Instagram");
+  const response = await fetch("https://graph.facebook.com/" + version + "/" + env.META_IG_USER_ID + "/messages", {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + env.META_ACCESS_TOKEN, "Content-Type": "application/json" },
+    body: JSON.stringify({ recipient: { id: String(recipientId) }, message: { text: String(text).slice(0, 1000) } })
+  });
+  const result = await response.json();
+  if (!response.ok || result.error) throw new Error("Instagram message delivery failed");
+  return result;
+}
+async function handleInstagramWebhook(request, env, rawBody, body) {
+  if (!await verifyInstagramSignature(rawBody, request.headers.get("X-Hub-Signature-256") || "", env.META_APP_SECRET)) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  if (!env.DB || !env.OPENAI_API_KEY) return new Response("Service unavailable", { status: 503 });
+  const entries = Array.isArray(body.entry) ? body.entry : [];
+  for (const entry of entries) {
+    for (const event of (entry.messaging || [])) {
+      if (!event.sender?.id || !event.message?.text || event.message?.is_echo) continue;
+      const senderId = String(event.sender.id);
+      const messageId = String(event.message.mid || "");
+      try {
+        const result = await runAiManager(env, {
+          channel: "instagram",
+          externalUserId: senderId,
+          conversationId: "instagram_" + senderId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60),
+          providerMessageId: messageId || undefined,
+          message: event.message.text
+        });
+        if (!result.duplicate) await sendInstagramMessage(env, senderId, result.answer);
+      } catch (error) {
+        console.error("[TrueShine] Instagram message processing failed", { message: String(error?.message || "unknown").slice(0, 180) });
+      }
+    }
+  }
+  return new Response("EVENT_RECEIVED", { status: 200 });
+}
+
 export default {
   async scheduled(controller, env, ctx) { ctx.waitUntil(Promise.allSettled([sendDueReminders(env), sendAnalyticsHourlyReport(env)])); },
   async fetch(request, env) {
@@ -275,10 +401,22 @@ export default {
     const url = new URL(request.url);
     const crmRead = request.method === "GET" && url.pathname.startsWith("/crm/");
     const accountRead = request.method === "GET" && url.pathname === "/account/me";
+    const instagramVerify = request.method === "GET" && url.pathname === "/instagram/webhook";
+    if (instagramVerify) {
+      const mode = url.searchParams.get("hub.mode");
+      const token = url.searchParams.get("hub.verify_token");
+      const challenge = url.searchParams.get("hub.challenge");
+      if (mode === "subscribe" && env.META_VERIFY_TOKEN && token === env.META_VERIFY_TOKEN && challenge) return new Response(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
+      return new Response("Forbidden", { status: 403 });
+    }
     if (request.method !== "POST" && !crmRead && !accountRead) return json({ error: "Method not allowed" }, 405, origin);
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "Origin not allowed" }, 403, origin);
-    let body = {};
-    if (request.method === "POST") { try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400, origin); } }
+    let body = {}, rawBody = "";
+    if (request.method === "POST") { try { rawBody = await request.text(); body = JSON.parse(rawBody); } catch { return json({ error: "Invalid JSON" }, 400, origin); } }
+    if (url.pathname === "/instagram/webhook" && request.method === "POST") {
+      try { return await handleInstagramWebhook(request, env, rawBody, body); }
+      catch (error) { console.error("[TrueShine] Instagram webhook failed", { message: String(error?.message || "unknown").slice(0, 180) }); return new Response("Temporary error", { status: 500 }); }
+    }
     if (url.pathname === "/telegram/webhook" && request.method === "POST") {
       try { return await handleTelegramWebhook(request, env, body); }
       catch { return new Response("Temporary error", { status: 500 }); }
@@ -289,35 +427,18 @@ export default {
       try {
         const rate = await checkRateLimit(env, request, "chat", 30, 10 * 60 * 1000);
         if (!rate.allowed) return json({ error: "Слишком много сообщений. Повторите через " + rate.retryAfter + " сек." }, 429, origin);
-      } catch (error) {
-        console.error("[TrueShine] Chat rate-limit check failed", { message: String(error?.message || "unknown").slice(0, 200) });
-        return json({ error: "Чат временно недоступен. Попробуйте позже." }, 503, origin);
-      }
-      if (!env.OPENAI_API_KEY) return json({ error: "AI is not configured" }, 503, origin);
-      try {
-        const response = await fetch("https://api.openai.com/v1/responses", {
-          method: "POST",
-          headers: { "Authorization": "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
-          body: JSON.stringify({
-            model: env.OPENAI_MODEL || "gpt-4.1-mini",
-            instructions: SYSTEM_PROMPT,
-            input: Array.isArray(body.history) ? body.history.slice(-10).map(item => ({ role: item.role === "assistant" ? "assistant" : "user", content: String(item.content || "").slice(0, 2000) })).concat([{ role: "user", content: message }]) : message,
-            max_output_tokens: 450
-          })
+        const result = await runAiManager(env, {
+          channel: "website",
+          externalUserId: String(body.visitorId || "website-anonymous").slice(0, 160),
+          conversationId: body.conversationId,
+          message
         });
-        const data = await response.json();
-        if (!response.ok) return json({ error: "AI provider request failed" }, 502, origin);
-        let answer = "";
-        if (data.output_text) answer = data.output_text;
-        if (!answer && Array.isArray(data.output)) {
-          for (const item of data.output) for (const part of (item.content || [])) if (part.type === "output_text") answer += part.text || "";
-        }
-        return json({ answer: answer || "Не удалось подготовить ответ. Оставьте заявку, и команда TrueShine уточнит детали." }, 200, origin);
-      } catch {
-        return json({ error: "AI temporarily unavailable" }, 502, origin);
+        return json(result, 200, origin);
+      } catch (error) {
+        console.error("[TrueShine] AI manager chat failed", { message: String(error?.message || "unknown").slice(0, 180) });
+        return json({ error: "Чат временно недоступен. Попробуйте позже." }, 502, origin);
       }
     }
-
     if (url.pathname === "/analytics/track" && request.method === "POST") {
       if (!env.DB) return json({ error: "Analytics storage is unavailable" }, 503, origin);
       try {

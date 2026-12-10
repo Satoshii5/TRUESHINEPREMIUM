@@ -1,0 +1,35 @@
+# TrueShine AI Manager — implementation status
+
+Updated: 2026-12-10
+Branch: `feature/true-shine-ai-manager-plan`
+
+## Implemented in this branch
+
+- Added persistent D1 conversation storage for website and Telegram messages.
+- Added a shared `runAiManager` service that loads recent dialogue from D1, calls the existing OpenAI Responses API integration, and stores the assistant reply.
+- Website chat now creates a per-session conversation ID and stable browser visitor ID, so server-side context is retained across messages in that session.
+- Telegram private text messages (other than existing commands/contact-sharing flows) are routed to the shared AI manager and answered in the originating private chat.
+- Added an Instagram webhook adapter with Meta challenge verification, HMAC SHA-256 request-signature validation, incoming-message processing, duplicate-message suppression and official Graph API send support. It requires account-specific Meta configuration and has not been connected to a live account.
+- Telegram webhook update IDs are stored as provider message IDs to suppress duplicate deliveries.
+- Added an additive D1 migration at `migrations/2026-12-10_ai_manager.sql` for conversations, messages and draft order requests.
+- Added initial order-intent capture. Details in an open request are accumulated; requests remain `awaiting_details` and are not represented as confirmed orders.
+- Removed hardcoded numeric prices from the Worker AI system prompt and website chat's offline fallback because the current Worker prompt and website FAQ contain conflicting prices.
+
+## Verification performed
+
+- The D1 migration was executed twice against an in-memory SQLite database. It completed both times without errors, confirming the DDL is idempotent on SQLite.
+- Repository source was inspected for the existing Worker, website chat and D1 binding.
+- No live Cloudflare deployment, production D1 migration, Telegram webhook change or Instagram connection was performed.
+
+## Important gaps before enabling production autonomous sales
+
+1. **Authoritative price catalogue:** the Worker prompt and website FAQ previously contained conflicting values. Build and approve one structured catalogue before allowing price quotations.
+2. **Order completion and human approval:** this branch only captures draft order intent. The administrator approval card, authenticated approve/reject actions, final-price/schedule confirmation and customer notification still need implementation.
+3. **Instagram live connection:** the adapter is implemented in this branch, but Meta professional account/app credentials, webhook subscriptions, messaging permissions, app review/business verification (if required) and live delivery tests remain outstanding.
+4. **CRM inbox:** pending conversations and order requests need a CRM interface and audit trail.
+5. **Operational safety:** add a kill switch, delivery retry/outbox, stricter webhook deduplication and end-to-end tests.
+6. **Production configuration:** verify Cloudflare secrets and bindings without exposing secret values.
+
+## Safe rollout recommendation
+
+Keep this pull request in draft until the remaining approval flow, price source, Instagram adapter and end-to-end tests are complete. Do not merge or deploy this branch as a full autonomous production manager yet. The code changes here are an implementation foundation only.
