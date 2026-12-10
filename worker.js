@@ -163,7 +163,7 @@ async function handleTelegramWebhook(request, env, update) {
   if (text && !text.startsWith("/")) {
     try {
       const result = await runAiManager(env, { channel: "telegram", externalUserId: chatId, message: text, conversationId: "telegram_" + chatId.replace(/[^0-9_-]/g, "") , providerMessageId: String(update.update_id || message.message_id || "") });
-      await sendTelegramChat(env, chatId, result.answer);
+      if (!result.duplicate) await sendTelegramChat(env, chatId, result.answer);
     } catch (error) {
       console.error("[TrueShine] Telegram AI reply failed", { message: String(error?.message || "unknown").slice(0, 180) });
       await sendTelegramChat(env, chatId, "Сейчас не получается подготовить ответ. Передал обращение команде TrueShine — пожалуйста, попробуйте немного позже.");
@@ -299,11 +299,17 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
   if (!existing) throw new Error("Conversation identity mismatch");
   const text = String(message || "").trim().slice(0,2000);
   if (!text) throw new Error("Message is empty");
+  let existingInbound = null;
   if (providerMessageId) {
-    const duplicate = await env.DB.prepare("SELECT id FROM ai_messages WHERE channel=? AND provider_message_id=?").bind(safeChannel,String(providerMessageId).slice(0,180)).first();
-    if (duplicate) return { answer: "Сообщение уже получено. Продолжаем диалог.", conversationId: id, duplicate: true };
+    existingInbound = await env.DB.prepare("SELECT id,conversation_id,created_at FROM ai_messages WHERE channel=? AND provider_message_id=? AND direction='inbound'").bind(safeChannel,String(providerMessageId).slice(0,180)).first();
+    if (existingInbound) {
+      const completed = await env.DB.prepare("SELECT id FROM ai_messages WHERE conversation_id=? AND direction='outbound' AND created_at>=? LIMIT 1").bind(existingInbound.conversation_id,existingInbound.created_at).first();
+      if (completed) return { answer: "", conversationId: id, duplicate: true };
+    }
   }
-  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,?,'inbound',?,?,?)").bind(crypto.randomUUID(),id,safeChannel,text,providerMessageId ? String(providerMessageId).slice(0,180) : null,now).run();
+  if (!existingInbound) {
+    await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,?,'inbound',?,?,?)").bind(crypto.randomUUID(),id,safeChannel,text,providerMessageId ? String(providerMessageId).slice(0,180) : null,now).run();
+  }
   const historyRows = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 12").bind(id).all();
   const history = (historyRows.results || []).reverse().map(row => ({ role: row.direction === "outbound" ? "assistant" : "user", content: row.body }));
   const response = await fetch("https://api.openai.com/v1/responses", {
