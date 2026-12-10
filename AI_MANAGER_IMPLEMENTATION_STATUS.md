@@ -8,7 +8,7 @@ Branch: `feature/true-shine-ai-manager-plan`
 - Added persistent D1 conversation storage for website and Telegram messages.
 - Added a shared `runAiManager` service that loads recent dialogue from D1, calls the existing OpenAI Responses API integration, and stores the assistant reply.
 - Website chat now creates a per-session conversation ID and stable browser visitor ID, so server-side context is retained across messages in that session.
-- Telegram private text messages (other than existing commands/contact-sharing flows) are routed to the shared AI manager and answered in the originating private chat.
+- Telegram private text messages (other than existing commands/contact-sharing flows) are routed to the shared AI manager and answered in the originating private chat.\n- Added an Instagram webhook adapter with Meta challenge verification, HMAC SHA-256 request-signature validation, incoming-message processing, duplicate-message suppression and official Graph API send support. It requires account-specific Meta configuration and has not been connected to a live account.
 - Telegram webhook update IDs are stored as provider message IDs to suppress duplicate deliveries.
 - Added an additive D1 migration at `migrations/2026-12-10_ai_manager.sql` for conversations, messages and draft order requests.
 - Added initial order-intent capture. Details in an open request are accumulated; requests remain `awaiting_details` and are not represented as confirmed orders.
@@ -24,7 +24,7 @@ Branch: `feature/true-shine-ai-manager-plan`
 
 1. **Authoritative price catalogue:** the Worker prompt and website FAQ previously contained conflicting values. Build and approve one structured catalogue before allowing price quotations.
 2. **Order completion and human approval:** this branch only captures draft order intent. The administrator approval card, authenticated approve/reject actions, final-price/schedule confirmation and customer notification still need implementation.
-3. **Instagram:** Meta professional account/app credentials, webhook verification, messaging permissions and official send API adapter are not connected.
+3. **Instagram live connection:** the adapter is implemented in this branch, but Meta professional account/app credentials, webhook subscriptions, messaging permissions, app review/business verification (if required) and live delivery tests remain outstanding.
 4. **CRM inbox:** pending conversations and order requests need a CRM interface and audit trail.
 5. **Operational safety:** add a kill switch, delivery retry/outbox, stricter webhook deduplication and end-to-end tests.
 6. **Production configuration:** verify Cloudflare secrets and bindings without exposing secret values.
