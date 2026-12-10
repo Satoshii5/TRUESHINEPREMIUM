@@ -335,6 +335,57 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
   return { answer, conversationId: id };
 }
 
+
+async function verifyInstagramSignature(rawBody, signatureHeader, secret) {
+  if (!secret || !signatureHeader || !signatureHeader.startsWith("sha256=")) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(rawBody)));
+  const expected = "sha256=" + Array.from(digest).map(b => b.toString(16).padStart(2, "0")).join("");
+  if (expected.length !== signatureHeader.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < expected.length; i++) mismatch |= expected.charCodeAt(i) ^ signatureHeader.charCodeAt(i);
+  return mismatch === 0;
+}
+async function sendInstagramMessage(env, recipientId, text) {
+  if (!env.META_ACCESS_TOKEN || !env.META_IG_USER_ID) throw new Error("Instagram messaging is not configured");
+  const version = String(env.META_GRAPH_API_VERSION || "v25.0").replace(/[^v0-9.]/g, "");
+  const response = await fetch("https://graph.facebook.com/" + version + "/" + env.META_IG_USER_ID + "/messages", {
+    method: "POST",
+    headers: { "Authorization": "Bearer " + env.META_ACCESS_TOKEN, "Content-Type": "application/json" },
+    body: JSON.stringify({ recipient: { id: String(recipientId) }, message: { text: String(text).slice(0, 1000) } })
+  });
+  const result = await response.json();
+  if (!response.ok || result.error) throw new Error("Instagram message delivery failed");
+  return result;
+}
+async function handleInstagramWebhook(request, env, rawBody, body) {
+  if (!await verifyInstagramSignature(rawBody, request.headers.get("X-Hub-Signature-256") || "", env.META_APP_SECRET)) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  if (!env.DB || !env.OPENAI_API_KEY) return new Response("Service unavailable", { status: 503 });
+  const entries = Array.isArray(body.entry) ? body.entry : [];
+  for (const entry of entries) {
+    for (const event of (entry.messaging || [])) {
+      if (!event.sender?.id || !event.message?.text || event.message?.is_echo) continue;
+      const senderId = String(event.sender.id);
+      const messageId = String(event.message.mid || "");
+      try {
+        const result = await runAiManager(env, {
+          channel: "instagram",
+          externalUserId: senderId,
+          conversationId: "instagram_" + senderId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60),
+          providerMessageId: messageId || undefined,
+          message: event.message.text
+        });
+        if (!result.duplicate) await sendInstagramMessage(env, senderId, result.answer);
+      } catch (error) {
+        console.error("[TrueShine] Instagram message processing failed", { message: String(error?.message || "unknown").slice(0, 180) });
+      }
+    }
+  }
+  return new Response("EVENT_RECEIVED", { status: 200 });
+}
+
 export default {
   async scheduled(controller, env, ctx) { ctx.waitUntil(Promise.allSettled([sendDueReminders(env), sendAnalyticsHourlyReport(env)])); },
   async fetch(request, env) {
@@ -343,10 +394,22 @@ export default {
     const url = new URL(request.url);
     const crmRead = request.method === "GET" && url.pathname.startsWith("/crm/");
     const accountRead = request.method === "GET" && url.pathname === "/account/me";
+    const instagramVerify = request.method === "GET" && url.pathname === "/instagram/webhook";
+    if (instagramVerify) {
+      const mode = url.searchParams.get("hub.mode");
+      const token = url.searchParams.get("hub.verify_token");
+      const challenge = url.searchParams.get("hub.challenge");
+      if (mode === "subscribe" && env.META_VERIFY_TOKEN && token === env.META_VERIFY_TOKEN && challenge) return new Response(challenge, { status: 200, headers: { "Content-Type": "text/plain" } });
+      return new Response("Forbidden", { status: 403 });
+    }
     if (request.method !== "POST" && !crmRead && !accountRead) return json({ error: "Method not allowed" }, 405, origin);
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "Origin not allowed" }, 403, origin);
-    let body = {};
-    if (request.method === "POST") { try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400, origin); } }
+    let body = {}, rawBody = "";
+    if (request.method === "POST") { try { rawBody = await request.text(); body = JSON.parse(rawBody); } catch { return json({ error: "Invalid JSON" }, 400, origin); } }
+    if (url.pathname === "/instagram/webhook" && request.method === "POST") {
+      try { return await handleInstagramWebhook(request, env, rawBody, body); }
+      catch (error) { console.error("[TrueShine] Instagram webhook failed", { message: String(error?.message || "unknown").slice(0, 180) }); return new Response("Temporary error", { status: 500 }); }
+    }
     if (url.pathname === "/telegram/webhook" && request.method === "POST") {
       try { return await handleTelegramWebhook(request, env, body); }
       catch { return new Response("Temporary error", { status: 500 }); }
