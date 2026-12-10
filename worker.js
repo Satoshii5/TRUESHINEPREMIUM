@@ -349,7 +349,7 @@ async function verifyInstagramSignature(rawBody, signatureHeader, secret) {
 async function sendInstagramMessage(env, recipientId, text) {
   if (!env.META_ACCESS_TOKEN || !env.META_IG_USER_ID) throw new Error("Instagram messaging is not configured");
   const version = String(env.META_GRAPH_API_VERSION || "");
-  if (!/^v\\d+\\.\\d+$/.test(version)) throw new Error("Set a supported META_GRAPH_API_VERSION before enabling Instagram");
+  if (!/^v\d+\.\d+$/.test(version)) throw new Error("Set a supported META_GRAPH_API_VERSION before enabling Instagram");
   const response = await fetch("https://graph.facebook.com/" + version + "/" + env.META_IG_USER_ID + "/messages", {
     method: "POST",
     headers: { "Authorization": "Bearer " + env.META_ACCESS_TOKEN, "Content-Type": "application/json" },
