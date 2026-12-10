@@ -8,7 +8,8 @@ Branch: `feature/true-shine-ai-manager-plan`
 - Added persistent D1 conversation storage for website and Telegram messages.
 - Added a shared `runAiManager` service that loads recent dialogue from D1, calls the existing OpenAI Responses API integration, and stores the assistant reply.
 - Website chat now creates a per-session conversation ID and stable browser visitor ID, so server-side context is retained across messages in that session.
-- Telegram private text messages (other than existing commands/contact-sharing flows) are routed to the shared AI manager and answered in the originating private chat.\n- Added an Instagram webhook adapter with Meta challenge verification, HMAC SHA-256 request-signature validation, incoming-message processing, duplicate-message suppression and official Graph API send support. It requires account-specific Meta configuration and has not been connected to a live account.
+- Telegram private text messages (other than existing commands/contact-sharing flows) are routed to the shared AI manager and answered in the originating private chat.
+- Added an Instagram webhook adapter with Meta challenge verification, HMAC SHA-256 request-signature validation, incoming-message processing, duplicate-message suppression and official Graph API send support. It requires account-specific Meta configuration and has not been connected to a live account.
 - Telegram webhook update IDs are stored as provider message IDs to suppress duplicate deliveries.
 - Added an additive D1 migration at `migrations/2026-12-10_ai_manager.sql` for conversations, messages and draft order requests.
 - Added initial order-intent capture. Details in an open request are accumulated; requests remain `awaiting_details` and are not represented as confirmed orders.
