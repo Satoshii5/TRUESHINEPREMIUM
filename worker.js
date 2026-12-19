@@ -518,7 +518,7 @@ async function loadTab(){
    if(tab==="conversations"){const b=el("button","secondary","Открыть переписку");b.onclick=()=>loadMessages(q.id);card.append(b)}
    if(tab==="requests"){
     const actions=el("div","row");
-    for(const [label,decision,cls] of [["Принять в работу","approve",""],["Отклонить","reject","danger"],["Запросить данные","request_info","secondary"]]){
+    for(const [label,decision,cls] of [["Принять обращение","approve",""],["Отклонить","reject","danger"],["Запросить данные","request_info","secondary"]]){
      const b=el("button",cls,label);
      b.onclick=async()=>{try{await api("/ai-admin/requests/"+q.id+"/decision",{method:"POST",body:JSON.stringify({decision,actor_id:"admin"})});await refresh()}catch(e){alert(e.message)}};
      actions.append(b);
@@ -600,7 +600,8 @@ async function handleAIAdmin(request, env, url, origin, body = {}) {
   if (url.pathname === "/ai-admin/expenses" && request.method === "POST") {
     const category=String(body.category||"").trim().slice(0,80),amount=Number(body.amount),occurred=String(body.occurred_on||new Date().toISOString().slice(0,10));
     const description=String(body.description||"").replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,500);
-    if(!category||!Number.isFinite(amount)||amount<=0||amount>10000000||!/^\d{4}-\d{2}-\d{2}$/.test(occurred)) return json({error:"Укажите категорию, сумму и дату расхода."},400,origin);
+    const occurredDate=new Date(occurred+"T00:00:00Z");
+    if(!category||!Number.isFinite(amount)||amount<=0||amount>10000000||!/^\d{4}-\d{2}-\d{2}$/.test(occurred)||!Number.isFinite(occurredDate.getTime())||occurredDate.toISOString().slice(0,10)!==occurred) return json({error:"Укажите категорию, сумму и корректную дату расхода."},400,origin);
     const id=crypto.randomUUID(),t=new Date().toISOString();
     await env.DB.prepare("INSERT INTO ai_business_expenses (id,category,amount_minor,currency,occurred_on,description,source_reference,created_by,created_at) VALUES (?,?,?,'BYN',?,?, '',?,?)")
       .bind(id,category,Math.round(amount*100),occurred,description,String(body.actor_id||"admin").slice(0,120),t).run();
