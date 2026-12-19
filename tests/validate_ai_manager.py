@@ -14,11 +14,13 @@ class Scripts(HTMLParser):
         if tag=="script" and self.in_script:
             self.parts.append("".join(self.current)); self.in_script=False
 
-html=Path("crm-ai.html").read_text(encoding="utf-8")
-parser=Scripts(); parser.feed(html)
-scripts=[s for s in parser.parts if s.strip()]
-if len(scripts)!=1: raise SystemExit(f"Expected one inline script in crm-ai.html, found {len(scripts)}")
-Path("/tmp/trueshine-crm-ai-inline.js").write_text(scripts[0],encoding="utf-8")
+for filename in ("crm-ai.html","crm.html"):
+    html=Path(filename).read_text(encoding="utf-8")
+    parser=Scripts(); parser.feed(html)
+    scripts=[s for s in parser.parts if s.strip()]
+    if not scripts: raise SystemExit(f"No inline scripts found in {filename}")
+    for index, script in enumerate(scripts):
+        Path(f"/tmp/{Path(filename).stem}-{index}.js").write_text(script,encoding="utf-8")
 
 migration=Path("migrations/2026-12-19_ai_manager_operations.sql").read_text(encoding="utf-8")
 db=sqlite3.connect(":memory:")
