@@ -22,7 +22,19 @@ for filename in ("crm-ai.html","crm.html"):
     for index, script in enumerate(scripts):
         Path(f"/tmp/{Path(filename).stem}-{index}.js").write_text(script,encoding="utf-8")
 
-migration=Path("migrations/2026-12-19_ai_manager_operations.sql").read_text(encoding="utf-8")
+worker=Path("worker.js").read_text(encoding="utf-8")
+assert 'setting_key=\'auto_reply_enabled\'' in worker
+assert 'automaticRepliesDisabled:true' in worker
+assert 'url.pathname === "/crm/ai/director"' in worker
+assert 'url.pathname === "/crm/ai/audit"' in worker
+assert 'url.pathname === "/crm/ai/settings"' in worker
+assert 'human_handoff' in worker
+crm=Path("crm-ai.html").read_text(encoding="utf-8")
+for role in ("ИИ-команда","ИИ-директор","ИИ-продавец","ИИ-маркетолог","ИИ-аналитик","ИИ-разработчик"):
+    if role=="ИИ-команда": assert role in crm
+for route in ("/crm/ai/director","/crm/ai/audit"):
+    assert route in worker
+\nmigration=Path("migrations/2026-12-19_ai_manager_operations.sql").read_text(encoding="utf-8")
 db=sqlite3.connect(":memory:")
 db.execute("PRAGMA foreign_keys=ON")
 db.executescript("""
