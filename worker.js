@@ -329,6 +329,11 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
     const requestId = crypto.randomUUID();
     await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,details,status,created_at,updated_at) VALUES (?,?,?,?,'awaiting_details',?,?)").bind(requestId,id,safeChannel,text,now,now).run();
   }
+  if (existingInbound && !autoReplyEnabled) {
+    // A provider retry must not append the same inbound text to an order draft twice.
+    await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(now,id).run();
+    return { answer:"", conversationId:id, duplicate:true, automaticRepliesDisabled:true };
+  }
   if (!autoReplyEnabled) {
     await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(now,id).run();
     return { answer:"", conversationId:id, automaticRepliesDisabled:true, orderDraftCreated:!!orderIntent };
