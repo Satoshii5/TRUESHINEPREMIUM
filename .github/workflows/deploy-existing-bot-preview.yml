@@ -1,0 +1,54 @@
+name: Deploy existing-bot integration to isolated staging
+
+on:
+  push:
+    branches:
+      - ai-manager-existing-bot-integration
+    paths:
+      - "worker.js"
+      - "wrangler-existing-bot-preview.toml"
+      - ".github/workflows/deploy-existing-bot-preview.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trueshine-ai-manager-staging
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Deploy production Worker code to isolated staging database
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: ai-manager-existing-bot-integration
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate JavaScript syntax
+        run: node --check worker.js
+      - name: Verify isolated staging configuration
+        shell: bash
+        run: |
+          test -f worker.js
+          test -f wrangler-existing-bot-preview.toml
+          grep -q '^name = "trueshine-ai-manager-staging"$' wrangler-existing-bot-preview.toml
+          grep -q '^main = "worker.js"$' wrangler-existing-bot-preview.toml
+          grep -q 'database_name = "trueshine-crm-staging"' wrangler-existing-bot-preview.toml
+          grep -q 'database_id = "19c55a4e-b024-47e1-8ec1-81a675583feb"' wrangler-existing-bot-preview.toml
+          grep -q 'TELEGRAM_AI_ENABLED = "false"' wrangler-existing-bot-preview.toml
+          if grep -q 'database_name = "trueshine-crm"' wrangler-existing-bot-preview.toml; then
+            echo "Production database reference detected; refusing deployment."
+            exit 1
+          fi
+      - name: Deploy isolated preview Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --config wrangler-existing-bot-preview.toml
