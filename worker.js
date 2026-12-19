@@ -163,7 +163,13 @@ async function handleTelegramWebhook(request, env, update) {
   if (text && !text.startsWith("/")) {
     try {
       const result = await runAiManager(env, { channel: "telegram", externalUserId: chatId, message: text, conversationId: "telegram_" + chatId.replace(/[^0-9_-]/g, "") , providerMessageId: String(update.update_id || message.message_id || "") });
-      if (!result.duplicate && result.answer) await sendTelegramChat(env, chatId, result.answer);
+      if (!result.duplicate && result.answer) {
+        const delivered = await sendTelegramChat(env, chatId, result.answer);
+        const sentAt = new Date().toISOString();
+        await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?, 'telegram','outbound',?,?,?)")
+          .bind(crypto.randomUUID(),result.conversationId,result.answer,String(delivered?.result?.message_id || ""),sentAt).run();
+        await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(sentAt,result.conversationId).run();
+      }
     } catch (error) {
       console.error("[TrueShine] Telegram AI reply failed", { message: String(error?.message || "unknown").slice(0, 180) });
       await sendTelegramChat(env, chatId, "Сейчас не получается подготовить ответ. Передал обращение команде TrueShine — пожалуйста, попробуйте немного позже.");
@@ -356,9 +362,9 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
   let answer = data.output_text || "";
   if (!answer && Array.isArray(data.output)) for (const item of data.output) for (const part of (item.content || [])) if (part.type === "output_text") answer += part.text || "";
   answer = String(answer || "Не удалось подготовить ответ. Передам вопрос менеджеру TrueShine.").slice(0,3500);
-  const sentAt = new Date().toISOString();
-  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?,?,'outbound',?,?)").bind(crypto.randomUUID(),id,safeChannel,answer,sentAt).run();
-  await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(sentAt,id).run();
+  // Persist outbound messages only after the channel adapter confirms delivery.
+  // Website responses are persisted by the /chat route.
+  await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(new Date().toISOString(),id).run();
   return { answer, conversationId: id };
 }
 
@@ -405,7 +411,13 @@ async function handleInstagramWebhook(request, env, rawBody, body) {
           providerMessageId: messageId || undefined,
           message: event.message.text
         });
-        if (!result.duplicate && result.answer) await sendInstagramMessage(env, senderId, result.answer);
+        if (!result.duplicate && result.answer) {
+          const delivered = await sendInstagramMessage(env, senderId, result.answer);
+          const sentAt = new Date().toISOString();
+          await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?, 'instagram','outbound',?,?,?)")
+            .bind(crypto.randomUUID(),result.conversationId,result.answer,String(delivered?.message_id || ""),sentAt).run();
+          await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(sentAt,result.conversationId).run();
+        }
       } catch (error) {
         console.error("[TrueShine] Instagram message processing failed", { message: String(error?.message || "unknown").slice(0, 180) });
       }
@@ -454,6 +466,12 @@ export default {
           conversationId: body.conversationId,
           message
         });
+        if (result.answer && !result.duplicate) {
+          const sentAt = new Date().toISOString();
+          await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?, 'website','outbound',?,?)")
+            .bind(crypto.randomUUID(),result.conversationId,result.answer,sentAt).run();
+          await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(sentAt,result.conversationId).run();
+        }
         return json(result, 200, origin);
       } catch (error) {
         console.error("[TrueShine] AI manager chat failed", { message: String(error?.message || "unknown").slice(0, 180) });
