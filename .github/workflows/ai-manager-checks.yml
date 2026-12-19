@@ -1,0 +1,36 @@
+name: TrueShine AI Manager checks
+on:
+  push:
+    branches: ["feature/true-shine-ai-manager-plan"]
+    paths:
+      - "worker.js"
+      - "crm-ai.html"
+      - "migrations/**"
+      - "tests/**"
+      - ".github/workflows/ai-manager-checks.yml"
+  pull_request:
+    paths:
+      - "worker.js"
+      - "crm-ai.html"
+      - "migrations/**"
+      - "tests/**"
+      - ".github/workflows/ai-manager-checks.yml"
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check Worker JavaScript syntax
+        run: node --check worker.js
+      - name: Validate AI inbox script and additive D1 migration
+        run: |
+          python tests/validate_ai_manager.py
+          node --check /tmp/trueshine-crm-ai-inline.js
