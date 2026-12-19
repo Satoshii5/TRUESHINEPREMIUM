@@ -261,9 +261,10 @@ async function handleTelegramAIMessage(env, message, update) {
   const conversationId = await telegramAIConversation(env,chatId), now = new Date().toISOString();
   const providerMessageId = "tg:" + chatId + ":" + String(message.message_id || eventKey);
   const prior = await env.DB.prepare("SELECT id FROM ai_messages WHERE channel='telegram' AND provider_message_id=?").bind(providerMessageId).first();
-  if (prior) return;
-  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'telegram','inbound',?,?,?)")
-    .bind(crypto.randomUUID(),conversationId,userText,providerMessageId,now).run();
+  if (!prior) {
+    await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'telegram','inbound',?,?,?)")
+      .bind(crypto.randomUUID(),conversationId,userText,providerMessageId,now).run();
+  }
   const history = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 16").bind(conversationId).all();
   const messages = (history.results || []).reverse().map(x => ({ role:x.direction === "inbound" ? "user" : "assistant", content:x.body }));
   const tools = [{
