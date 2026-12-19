@@ -29,6 +29,9 @@ for required in (
     'url.pathname === "/crm/ai/audit"',
     'url.pathname === "/crm/ai/settings"',
     "human_handoff",
+    "/crm/ai/marketing/draft",
+    "/crm/ai/expenses",
+    "ai_business_expenses",
     "ИИ-директор",
     "ИИ-продавец",
     "ИИ-маркетолог",
@@ -37,7 +40,7 @@ for required in (
 ):
     assert required in worker, f"Missing Worker capability: {required}"
 crm=Path("crm-ai.html").read_text(encoding="utf-8")
-for required in ('data-tab="director"', "loadDirector()", "/crm/ai/director", "/crm/ai/audit"):
+for required in ('data-tab="director"', "loadDirector()", "/crm/ai/director", "/crm/ai/audit", "marketingForm", "expenseForm"):
     assert required in crm, f"Missing AI dashboard capability: {required}"
 
 migration=Path("migrations/2026-12-19_ai_manager_operations.sql").read_text(encoding="utf-8")
@@ -57,6 +60,6 @@ flags=dict(db.execute("SELECT setting_key,setting_value FROM ai_manager_settings
 assert flags.get("auto_reply_enabled")=="0", flags
 assert flags.get("order_auto_confirmation_enabled")=="0", flags
 assert db.execute("SELECT name FROM customers WHERE id='legacy-customer'").fetchone()
-for table in ("ai_webhook_events","ai_delivery_outbox","ai_admin_audit","ai_order_decisions","ai_manager_settings"):
+for table in ("ai_webhook_events","ai_delivery_outbox","ai_admin_audit","ai_order_decisions","ai_manager_settings","ai_business_expenses"):
     assert db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
 print("AI migration idempotent; legacy sentinel preserved; automation flags OFF; Worker role APIs and CRM dashboard present.")
