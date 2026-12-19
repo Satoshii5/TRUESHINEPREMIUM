@@ -514,7 +514,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(origin) });
     const url = new URL(request.url);
     const crmRead = request.method === "GET" && url.pathname.startsWith("/crm/");
-    const aiAdminRead = request.method === "GET" && (url.pathname === "/ai-admin" || url.pathname.startsWith("/ai-admin/"));
+    const aiAdminRead = request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/ai-admin" || url.pathname.startsWith("/ai-admin/"));
     const accountRead = request.method === "GET" && url.pathname === "/account/me";
     if (request.method !== "POST" && !crmRead && !accountRead && !aiAdminRead) return json({ error: "Method not allowed" }, 405, origin);
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "Origin not allowed" }, 403, origin);
