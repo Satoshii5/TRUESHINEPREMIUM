@@ -528,8 +528,8 @@ async function handleAIAdmin(request, env, url, origin, body = {}) {
   }
   if (url.pathname === "/ai-admin/expenses" && request.method === "POST") {
     const category=String(body.category||"").trim().slice(0,80),amount=Number(body.amount),occurred=String(body.occurred_on||new Date().toISOString().slice(0,10));
-    const description=String(body.description||"").replace(/[\\u0000-\\u001f\\u007f]/g," ").trim().slice(0,500);
-    if(!category||!Number.isFinite(amount)||amount<=0||amount>10000000||!/^\\d{4}-\\d{2}-\\d{2}$/.test(occurred)) return json({error:"Укажите категорию, сумму и дату расхода."},400,origin);
+    const description=String(body.description||"").replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,500);
+    if(!category||!Number.isFinite(amount)||amount<=0||amount>10000000||!/^\d{4}-\d{2}-\d{2}$/.test(occurred)) return json({error:"Укажите категорию, сумму и дату расхода."},400,origin);
     const id=crypto.randomUUID(),t=new Date().toISOString();
     await env.DB.prepare("INSERT INTO ai_business_expenses (id,category,amount_minor,currency,occurred_on,description,source_reference,created_by,created_at) VALUES (?,?,?,'BYN',?,?, '',?,?)")
       .bind(id,category,Math.round(amount*100),occurred,description,String(body.actor_id||"admin").slice(0,120),t).run();
