@@ -162,7 +162,7 @@ async function handleTelegramWebhook(request, env, update) {
   }
   if (text && !text.startsWith("/")) {
     if (String(env.TELEGRAM_AI_ENABLED || "").toLowerCase() !== "true") {
-      await sendTelegramChat(env, chatId, "Спасибо за сообщение! Наш менеджер TrueShine скоро ответит. Для привязки аккаунта отправьте /start.");
+      await sendTelegramChat(env, chatId, "Чтобы привязать аккаунт TrueShine, отправьте /start и нажмите «Поделиться моим номером».");
       return new Response("ok", { status: 200 });
     }
     try { await handleTelegramAIMessage(env, message, update); }
