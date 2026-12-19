@@ -52,3 +52,13 @@ Keep this pull request in draft until the remaining approval flow, price source,
 - Updated the AI runtime so conversations already handed to a human no longer receive AI-generated replies. New customer messages remain recorded for the human operator.
 - Extended the AI Inbox with handoff/reply controls and order decision forms. Website-chat outbound replies are intentionally not enabled until a reliable browser polling/notification path is implemented.
 - Important rollout dependency: the operations migration must be applied to the target D1 database before the audited write actions can run. No production migration or deployment has been performed.
+
+## Five-role workspace update — 2026-12-19
+
+- AI Director: authenticated 30-day snapshot endpoint and CRM dashboard; reads orders and lead pipeline.
+- AI Sales: shared inbox, order-intent drafts, human handoff and human replies. Automatic customer replies are now controlled by the D1 setting and default OFF (also OFF when the settings migration is absent).
+- AI Marketing: authenticated campaign draft endpoint and CRM form; drafts require owner review and are never published automatically.
+- AI Analyst: paid/booked revenue reporting and an owner-entered expense ledger. The dashboard calculates paid revenue less entered expenses only; this is an operating remainder, not statutory net profit. The expense ledger requires the additive migration.
+- AI Developer: feature-branch code changes, regression checks and PR workflow.
+
+Release blockers remain: latest CI completion, D1 migration and staging verification, production deployment, end-to-end tests, website outbound CRM reply path, durable outbox/retry worker, Meta app/Instagram authorization, and owner-approved source-of-truth pricing/cost data. No production changes have been made.
