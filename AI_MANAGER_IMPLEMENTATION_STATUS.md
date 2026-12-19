@@ -33,3 +33,13 @@ Branch: `feature/true-shine-ai-manager-plan`
 ## Safe rollout recommendation
 
 Keep this pull request in draft until the remaining approval flow, price source, Instagram adapter and end-to-end tests are complete. Do not merge or deploy this branch as a full autonomous production manager yet. The code changes here are an implementation foundation only.
+
+
+## Update — 2026-12-19: authenticated CRM inbox foundation
+
+- Added authenticated read-only endpoints under `/crm/ai/*` for overview, conversation search, conversation details/messages and order-request listing. They are inside the existing `CRM_ADMIN_TOKEN` guard; no new public admin route was introduced.
+- Added `crm-ai.html`, a separate responsive AI Inbox view using the existing CRM token stored in the same session key as the current CRM. It is read-only and does not send customer messages or change order states.
+- Added `tests/validate_ai_manager.py` and `.github/workflows/ai-manager-checks.yml` to check Worker JavaScript syntax, dashboard inline JavaScript syntax, additive migration idempotency and default-OFF safety flags.
+- Changes are on `feature/true-shine-ai-manager-plan` and included in draft PR #4. They are not merged or deployed.
+- The migration has not been applied to the production D1 database. The new inbox endpoints depend on the existing AI conversation tables created by the AI service; a production rollout still requires staging validation and controlled deployment.
+- Still outstanding: write-side handoff/reply/decision endpoints, durable outbox integration and retry worker, end-to-end tests with D1 and channel mocks, authoritative price catalogue, and Meta account connection.
