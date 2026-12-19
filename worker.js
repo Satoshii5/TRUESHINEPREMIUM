@@ -832,6 +832,58 @@ export default {
           const rows= status ? await env.DB.prepare(query).bind(status,limit).all() : await env.DB.prepare(query).bind(limit).all();
           return json({orders:rows.results||[]},200,origin);
         }
+
+        if (url.pathname.startsWith("/crm/ai/conversations/") && url.pathname.endsWith("/handoff") && request.method === "POST") {
+          const id=decodeURIComponent(url.pathname.slice("/crm/ai/conversations/".length,-"/handoff".length));
+          if(!id||id.length>100||id.includes("/")) return json({error:"Invalid conversation ID"},400,origin);
+          const conversation=await env.DB.prepare("SELECT id,status FROM ai_conversations WHERE id=?").bind(id).first();
+          if(!conversation) return json({error:"Conversation not found"},404,origin);
+          const now=new Date().toISOString();
+          await env.DB.prepare("UPDATE ai_conversations SET status='human_handoff',updated_at=? WHERE id=?").bind(now,id).run();
+          await env.DB.prepare("INSERT INTO ai_admin_audit (id,actor_id,action,entity_type,entity_id,before_json,after_json,created_at) VALUES (?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),"crm-admin","conversation_handoff","conversation",id,JSON.stringify({status:conversation.status}),JSON.stringify({status:"human_handoff"}),now).run();
+          return json({ok:true,conversationId:id,status:"human_handoff"},200,origin);
+        }
+        if (url.pathname.startsWith("/crm/ai/conversations/") && url.pathname.endsWith("/reply") && request.method === "POST") {
+          const id=decodeURIComponent(url.pathname.slice("/crm/ai/conversations/".length,-"/reply".length));
+          if(!id||id.length>100||id.includes("/")) return json({error:"Invalid conversation ID"},400,origin);
+          const conversation=await env.DB.prepare("SELECT id,channel,external_user_id,status FROM ai_conversations WHERE id=?").bind(id).first();
+          if(!conversation) return json({error:"Conversation not found"},404,origin);
+          let payload; try { payload=await request.json(); } catch { return json({error:"Invalid JSON body"},400,origin); }
+          const body=String(payload?.message||"").trim();
+          if(!body||body.length>3000) return json({error:"Message must contain 1–3000 characters"},400,origin);
+          if(!["telegram","instagram"].includes(conversation.channel)) return json({error:"Replies from CRM are not yet supported for the website chat"},409,origin);
+          let providerResult;
+          if(conversation.channel==="telegram") providerResult=await sendTelegramChat(env,conversation.external_user_id,body);
+          else providerResult=await sendInstagramMessage(env,conversation.external_user_id,body);
+          const now=new Date().toISOString();
+          const providerMessageId=providerResult?.result?.message_id ? String(providerResult.result.message_id) : (providerResult?.message_id ? String(providerResult.message_id) : null);
+          await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,?,'outbound',?,?,?)").bind(crypto.randomUUID(),id,conversation.channel,body,providerMessageId,now).run();
+          await env.DB.prepare("UPDATE ai_conversations SET status='human_handoff',updated_at=? WHERE id=?").bind(now,id).run();
+          await env.DB.prepare("INSERT INTO ai_admin_audit (id,actor_id,action,entity_type,entity_id,after_json,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),"crm-admin","human_reply_sent","conversation",id,JSON.stringify({channel:conversation.channel,messageLength:body.length}),now).run();
+          return json({ok:true,conversationId:id,status:"human_handoff"},200,origin);
+        }
+        if (url.pathname.startsWith("/crm/ai/orders/") && url.pathname.endsWith("/decision") && request.method === "POST") {
+          const id=decodeURIComponent(url.pathname.slice("/crm/ai/orders/".length,-"/decision".length));
+          if(!id||id.length>100||id.includes("/")) return json({error:"Invalid order ID"},400,origin);
+          const order=await env.DB.prepare("SELECT id,status FROM ai_order_requests WHERE id=?").bind(id).first();
+          if(!order) return json({error:"Order request not found"},404,origin);
+          let payload; try { payload=await request.json(); } catch { return json({error:"Invalid JSON body"},400,origin); }
+          const decision=String(payload?.decision||"");
+          if(!["approved","rejected","needs_details"].includes(decision)) return json({error:"Invalid decision"},400,origin);
+          const note=String(payload?.adminNote||"").trim().slice(0,1000);
+          const service=String(payload?.approvedService||"").trim().slice(0,160);
+          const currency=payload?.currency==="BYN"?"BYN":null;
+          const price=payload?.finalPriceMinor===undefined||payload?.finalPriceMinor===null?null:Number(payload.finalPriceMinor);
+          if(price!==null&&(!Number.isSafeInteger(price)||price<0)) return json({error:"Invalid final price"},400,origin);
+          if(decision==="approved"&&(!service||price===null||currency!=="BYN")) return json({error:"Approval requires approvedService and finalPriceMinor in BYN"},400,origin);
+          const confirmed=String(payload?.confirmedDatetime||"").trim().slice(0,80)||null;
+          const now=new Date().toISOString();
+          const newStatus=decision==="approved"?"approved":decision==="rejected"?"rejected":"awaiting_details";
+          await env.DB.prepare("INSERT INTO ai_order_decisions (id,request_id,decision,actor_id,approved_service,final_price_minor,currency,confirmed_datetime,admin_note,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,decision,"crm-admin",service||null,price,currency,confirmed,note,now).run();
+          await env.DB.prepare("UPDATE ai_order_requests SET status=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?").bind(newStatus,"crm-admin",now,now,id).run();
+          await env.DB.prepare("INSERT INTO ai_admin_audit (id,actor_id,action,entity_type,entity_id,before_json,after_json,created_at) VALUES (?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),"crm-admin","order_"+decision,"order_request",id,JSON.stringify({status:order.status}),JSON.stringify({status:newStatus,decision,service:service||null,priceMinor:price,currency,confirmedDatetime:confirmed}),now).run();
+          return json({ok:true,orderId:id,status:newStatus,decision},200,origin);
+        }
         return json({error:"Not found"},404,origin);
       }
       try {
