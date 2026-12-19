@@ -25,6 +25,7 @@ worker=Path("worker.js").read_text(encoding="utf-8")
 for required in (
     "setting_key='auto_reply_enabled'",
     "automaticRepliesDisabled:true",
+    "existingInbound && !autoReplyEnabled",
     'url.pathname === "/crm/ai/director"',
     'url.pathname === "/crm/ai/audit"',
     'url.pathname === "/crm/ai/settings"',
