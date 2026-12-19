@@ -520,6 +520,11 @@ export default {
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "Origin not allowed" }, 403, origin);
     let body = {};
     if (request.method === "POST") { try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400, origin); } }
+    if ((url.pathname === "/admin" || url.pathname === "/ai-admin") && request.method === "GET") return new Response(AI_ADMIN_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY" } });
+    if (url.pathname.startsWith("/ai-admin/")) {
+      try { return await handleAIAdmin(request, env, url, origin, body); }
+      catch (error) { console.error("[TrueShine AI admin] failed", { path:url.pathname, message:String(error?.message||"unknown").slice(0,180) }); return json({error:"AI Manager request failed"},500,origin); }
+    }
     if (url.pathname === "/telegram/webhook" && request.method === "POST") {
       try { return await handleTelegramWebhook(request, env, body); }
       catch { return new Response("Temporary error", { status: 500 }); }
