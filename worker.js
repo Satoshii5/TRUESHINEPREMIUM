@@ -187,12 +187,15 @@ async function ensureTelegramAIStorage(env) {
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation ON ai_messages(conversation_id)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_conversations_customer ON ai_conversations(customer_id)").run();
 }
-async function telegramAIConversation(env, chatId) {
-  const found = await env.DB.prepare("SELECT id FROM ai_conversations WHERE channel='telegram' AND external_user_id=? AND status='open' ORDER BY updated_at DESC LIMIT 1").bind(String(chatId)).first();
+async function getAIConversation(env, channel, externalUserId) {
+  const found = await env.DB.prepare("SELECT id FROM ai_conversations WHERE channel=? AND external_user_id=? AND status='open' ORDER BY updated_at DESC LIMIT 1").bind(channel,String(externalUserId)).first();
   if (found) return found.id;
   const id = crypto.randomUUID(), t = new Date().toISOString();
-  await env.DB.prepare("INSERT INTO ai_conversations (id,channel,external_user_id,status,created_at,updated_at) VALUES (?,'telegram',?,'open',?,?)").bind(id,String(chatId),t,t).run();
+  await env.DB.prepare("INSERT INTO ai_conversations (id,channel,external_user_id,status,created_at,updated_at) VALUES (?,?,?,'open',?,?)").bind(id,channel,String(externalUserId),t,t).run();
   return id;
+}
+async function telegramAIConversation(env, chatId) {
+  return getAIConversation(env, "telegram", chatId);
 }
 async function telegramAINotifyAdmins(env, summary) {
   if (!env.TELEGRAM_BOT_TOKEN) return false;
@@ -552,13 +555,28 @@ export default {
       }
       if (!env.OPENAI_API_KEY) return json({ error: "AI is not configured" }, 503, origin);
       try {
+        let persistedConversationId = null, aiInput = null, providerMessageId = null;
+        const externalUserId = String(body.externalUserId || "").trim().slice(0,120);
+        const messageId = String(body.messageId || "").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,100);
+        if (externalUserId) {
+          await ensureTelegramAIStorage(env);
+          persistedConversationId = await getAIConversation(env,"website",externalUserId);
+          providerMessageId = messageId ? "web:"+externalUserId+":"+messageId : null;
+          const prior = providerMessageId ? await env.DB.prepare("SELECT id FROM ai_messages WHERE channel='website' AND provider_message_id=?").bind(providerMessageId).first() : null;
+          if (!prior) {
+            await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'website','inbound',?,?,?)")
+              .bind(crypto.randomUUID(),persistedConversationId,message,providerMessageId,new Date().toISOString()).run();
+          }
+          const history = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 16").bind(persistedConversationId).all();
+          aiInput = (history.results || []).reverse().map(item => ({role:item.direction==="inbound"?"user":"assistant",content:item.body}));
+        }
         const response = await fetch("https://api.openai.com/v1/responses", {
           method: "POST",
           headers: { "Authorization": "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
           body: JSON.stringify({
             model: env.OPENAI_MODEL || "gpt-4.1-mini",
             instructions: SYSTEM_PROMPT,
-            input: Array.isArray(body.history) ? body.history.slice(-10).map(item => ({ role: item.role === "assistant" ? "assistant" : "user", content: String(item.content || "").slice(0, 2000) })).concat([{ role: "user", content: message }]) : message,
+            input: aiInput || (Array.isArray(body.history) ? body.history.slice(-10).map(item => ({ role: item.role === "assistant" ? "assistant" : "user", content: String(item.content || "").slice(0, 2000) })).concat([{ role: "user", content: message }]) : message),
             max_output_tokens: 450
           })
         });
@@ -569,7 +587,13 @@ export default {
         if (!answer && Array.isArray(data.output)) {
           for (const item of data.output) for (const part of (item.content || [])) if (part.type === "output_text") answer += part.text || "";
         }
-        return json({ answer: answer || "Не удалось подготовить ответ. Оставьте заявку, и команда TrueShine уточнит детали." }, 200, origin);
+        const finalAnswer = answer || "Не удалось подготовить ответ. Оставьте заявку, и команда TrueShine уточнит детали.";
+        if (persistedConversationId) {
+          await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'website','outbound',?,?,?)")
+            .bind(crypto.randomUUID(),persistedConversationId,finalAnswer,"web:out:"+crypto.randomUUID(),new Date().toISOString()).run();
+          await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(new Date().toISOString(),persistedConversationId).run();
+        }
+        return json({ answer: finalAnswer, conversationId: persistedConversationId }, 200, origin);
       } catch {
         return json({ error: "AI temporarily unavailable" }, 502, origin);
       }
