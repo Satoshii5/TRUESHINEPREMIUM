@@ -952,6 +952,7 @@ export default {
           if(!id||id.length>100||id.includes("/")) return json({error:"Invalid order ID"},400,origin);
           const order=await env.DB.prepare("SELECT id,status FROM ai_order_requests WHERE id=?").bind(id).first();
           if(!order) return json({error:"Order request not found"},404,origin);
+          if(!["awaiting_details","pending_approval"].includes(order.status)) return json({error:"Order request has already been reviewed"},409,origin);
           let payload; try { payload=await request.json(); } catch { return json({error:"Invalid JSON body"},400,origin); }
           const decision=String(payload?.decision||"");
           if(!["approved","rejected","needs_details"].includes(decision)) return json({error:"Invalid decision"},400,origin);
@@ -962,6 +963,8 @@ export default {
           if(price!==null&&(!Number.isSafeInteger(price)||price<0)) return json({error:"Invalid final price"},400,origin);
           if(decision==="approved"&&(!service||price===null||currency!=="BYN")) return json({error:"Approval requires approvedService and finalPriceMinor in BYN"},400,origin);
           const confirmed=String(payload?.confirmedDatetime||"").trim().slice(0,80)||null;
+          const confirmedMs=confirmed?Date.parse(confirmed):NaN;
+          if(decision==="approved"&&(!confirmed||!Number.isFinite(confirmedMs)||confirmedMs<=Date.now())) return json({error:"Approval requires a valid future confirmedDatetime"},400,origin);
           const now=new Date().toISOString();
           const newStatus=decision==="approved"?"approved":decision==="rejected"?"rejected":"awaiting_details";
           await env.DB.prepare("INSERT INTO ai_order_decisions (id,request_id,decision,actor_id,approved_service,final_price_minor,currency,confirmed_datetime,admin_note,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,decision,"crm-admin",service||null,price,currency,confirmed,note,now).run();
