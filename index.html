@@ -545,7 +545,7 @@ const TS_ANALYTICS=(()=>{
     }catch(e){}
   }
   send("", "", location.pathname);
-  return {send};
+  return {send, getSessionId:()=>sid};
 })();
 const trackEvent=(name,detail,page)=>TS_ANALYTICS.send(name,detail,page);
 
@@ -637,7 +637,7 @@ async function askAssistant(question){
  const quick=$("chatQuick");if(quick)quick.style.display="none";
  if(API_ENDPOINT){
   const typing=addBubble("Готовлю ответ…","bot");
-  try{const res=await fetch(API_ENDPOINT.replace(/\/$/,"")+"/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:question,history:chatHistory.slice(-10)})});if(!res.ok)throw new Error("HTTP "+res.status);const data=await res.json();typing.textContent=data.answer||localAnswer(question);chatHistory.push({role:"assistant",content:typing.textContent});$("chatFoot").textContent="ИИ-помощник подключён";return;}
+  try{const res=await fetch(API_ENDPOINT.replace(/\/$/,"")+"/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:question,history:chatHistory.slice(-10),externalUserId:TS_ANALYTICS.getSessionId(),messageId:(crypto.randomUUID?crypto.randomUUID():("web-"+Date.now()+"-"+Math.random().toString(36).slice(2)))})});if(!res.ok)throw new Error("HTTP "+res.status);const data=await res.json();typing.textContent=data.answer||localAnswer(question);chatHistory.push({role:"assistant",content:typing.textContent});$("chatFoot").textContent="ИИ-помощник подключён";return;}
   catch(e){console.error("AI endpoint error",e);typing.textContent=localAnswer(question)+"\n\nСейчас подключение к ИИ недоступно; ответил по справочным данным.";$("chatFoot").textContent="Справочный режим: сервер ИИ недоступен";return;}
  }
  addBubble(localAnswer(question),"bot");
