@@ -468,11 +468,73 @@ document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{tab=b.dataset.
 </script></body></html>`;
 async function ensureAIAdminTables(env) {
   await ensureTelegramAIStorage(env);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_business_expenses (id TEXT PRIMARY KEY,category TEXT NOT NULL,amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),currency TEXT NOT NULL DEFAULT 'BYN' CHECK(currency='BYN'),occurred_on TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',source_reference TEXT NOT NULL DEFAULT '',created_by TEXT NOT NULL,created_at TEXT NOT NULL)").run();
+}
+async function getAIDirectorMetrics(env) {
+  const since = new Date(Date.now()-30*86400000).toISOString();
+  const monthStart = new Date().toISOString().slice(0,7)+"-01";
+  const [sales,orders,customers,leads,expenses] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(amount_minor),0) AS revenue FROM orders WHERE status='paid' AND paid_at>=?").bind(since).first(),
+    env.DB.prepare("SELECT status,COUNT(*) AS count FROM orders GROUP BY status").all(),
+    env.DB.prepare("SELECT COUNT(*) AS total,SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS new_count FROM customers WHERE client_status<>'Удалён'").bind(since).first(),
+    env.DB.prepare("SELECT status,COUNT(*) AS count FROM ai_order_requests WHERE created_at>=? GROUP BY status").bind(since).all(),
+    env.DB.prepare("SELECT COALESCE(SUM(amount_minor),0) AS total FROM ai_business_expenses WHERE occurred_on>=?").bind(monthStart).first()
+  ]);
+  const paidRevenue = Number(sales?.revenue||0), expenseTotal = Number(expenses?.total||0);
+  return {
+    period_days:30,
+    paid_orders_30d:Number(sales?.count||0),
+    paid_revenue_minor_30d:paidRevenue,
+    average_paid_order_minor_30d:Number(sales?.count||0)?Math.round(paidRevenue/Number(sales.count)):0,
+    customers_total:Number(customers?.total||0),
+    new_customers_30d:Number(customers?.new_count||0),
+    orders_by_status:orders.results||[],
+    ai_requests_30d:leads.results||[],
+    expenses_current_month_minor:expenseTotal,
+    simple_remainder_minor:paidRevenue-expenseTotal,
+    currency:"BYN"
+  };
 }
 async function handleAIAdmin(request, env, url, origin, body = {}) {
   if (!env.CRM_ADMIN_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.CRM_ADMIN_TOKEN) return json({error:"Unauthorized"},401,origin);
   if (!env.DB) return json({error:"Database unavailable"},503,origin);
   await ensureAIAdminTables(env);
+  if (url.pathname === "/ai-admin/director" && request.method === "GET") {
+    const metrics=await getAIDirectorMetrics(env);
+    return json({ok:true,metrics},200,origin);
+  }
+  if (url.pathname === "/ai-admin/director/analyze" && request.method === "POST") {
+    if (!env.OPENAI_API_KEY) return json({error:"AI provider is not configured"},503,origin);
+    const metrics=await getAIDirectorMetrics(env);
+    const response=await fetch("https://api.openai.com/v1/responses",{
+      method:"POST",
+      headers:{Authorization:"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},
+      body:JSON.stringify({
+        model:env.OPENAI_MODEL||"gpt-4.1-mini",
+        instructions:"Ты — ИИ-директор TrueShine Premium, клининговой компании в Минске. Анализируй только переданные агрегированные показатели за период. Не выдумывай данные и не выдавай простую разницу выручки и расходов за чистую прибыль: расходов может быть учтено не полностью. Дай краткую оценку, 3 главных наблюдения, риски и 3 конкретных действия на ближайшие 7 дней. Если данных мало — прямо скажи, чего не хватает.",
+        input:JSON.stringify(metrics),
+        max_output_tokens:700
+      })
+    });
+    if(!response.ok) return json({error:"AI director analysis is temporarily unavailable"},502,origin);
+    const data=await response.json();
+    let analysis=String(data.output_text||"");
+    if(!analysis&&Array.isArray(data.output)) for(const item of data.output) for(const part of (item.content||[])) if(part.type==="output_text") analysis+=part.text||"";
+    return json({ok:true,metrics,analysis:analysis||"Недостаточно данных для анализа."},200,origin);
+  }
+  if (url.pathname === "/ai-admin/expenses" && request.method === "GET") {
+    const rows=await env.DB.prepare("SELECT id,category,amount_minor,currency,occurred_on,description,created_at FROM ai_business_expenses ORDER BY occurred_on DESC,created_at DESC LIMIT 100").all();
+    return json({ok:true,expenses:rows.results||[]},200,origin);
+  }
+  if (url.pathname === "/ai-admin/expenses" && request.method === "POST") {
+    const category=String(body.category||"").trim().slice(0,80),amount=Number(body.amount),occurred=String(body.occurred_on||new Date().toISOString().slice(0,10));
+    const description=String(body.description||"").replace(/[\\u0000-\\u001f\\u007f]/g," ").trim().slice(0,500);
+    if(!category||!Number.isFinite(amount)||amount<=0||amount>10000000||!/^\\d{4}-\\d{2}-\\d{2}$/.test(occurred)) return json({error:"Укажите категорию, сумму и дату расхода."},400,origin);
+    const id=crypto.randomUUID(),t=new Date().toISOString();
+    await env.DB.prepare("INSERT INTO ai_business_expenses (id,category,amount_minor,currency,occurred_on,description,source_reference,created_by,created_at) VALUES (?,?,?,'BYN',?,?, '',?,?)")
+      .bind(id,category,Math.round(amount*100),occurred,description,String(body.actor_id||"admin").slice(0,120),t).run();
+    return json({ok:true,id},201,origin);
+  }
   if (url.pathname === "/ai-admin/summary" && request.method === "GET") {
     const [c,r,u] = await Promise.all([
       env.DB.prepare("SELECT COUNT(*) AS n FROM ai_conversations").first(),
