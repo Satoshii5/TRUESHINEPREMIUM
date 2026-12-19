@@ -655,6 +655,41 @@ async function handleAIAdmin(request, env, url, origin, body = {}) {
   return json({error:"Not found"},404,origin);
 }
 
+
+async function persistWebsiteLead(env, fields) {
+  if (!env.DB) return null;
+  await ensureTelegramAIStorage(env);
+  const digits=normalizePhone(fields.phone);
+  if (!/^\d{7,15}$/.test(digits)) throw new Error("Invalid lead phone");
+  const existingRows=await env.DB.prepare("SELECT id,phone FROM customers WHERE phone IS NOT NULL LIMIT 5000").all();
+  let customer=(existingRows.results||[]).find(row=>normalizePhone(row.phone)===digits);
+  const now=new Date().toISOString();
+  if (!customer) {
+    const customerId=crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO customers (id,name,phone,created_at,updated_at) VALUES (?,?,?,?,?)")
+      .bind(customerId,fields.name,fields.phone,now,now).run();
+    customer={id:customerId,phone:fields.phone};
+  }
+  const leadId=crypto.randomUUID();
+  const conversationId=await getAIConversation(env,"website","lead:"+leadId);
+  await env.DB.prepare("UPDATE ai_conversations SET customer_id=?,updated_at=? WHERE id=?")
+    .bind(customer.id,now,conversationId).run();
+  const detailText=[
+    "Тип: "+fields.kind,
+    "Клиент: "+(fields.audience||"не указан"),
+    "Комментарий: "+(fields.details||"—"),
+    "Страница: "+(fields.page||"—")
+  ].join("\n").slice(0,1500);
+  const messageBody=["Новая заявка с сайта", "Имя: "+fields.name, "Телефон: "+fields.phone, "Услуга: "+(fields.service||"не указана"), detailText].join("\n");
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'website','inbound',?,?,?)")
+      .bind(crypto.randomUUID(),conversationId,messageBody,"web-lead:"+leadId,now),
+    env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,customer_name,phone,service,area_m2,address,requested_datetime,details,status,created_at,updated_at) VALUES (?,?,'website',?,?,?,NULL,NULL,NULL,?,'awaiting_details',?,?)")
+      .bind(leadId,conversationId,fields.name,fields.phone,fields.service||null,detailText,now,now)
+  ]);
+  return {leadId,conversationId,customerId:customer.id};
+}
+
 export default {
   async scheduled(controller, env, ctx) { ctx.waitUntil(Promise.allSettled([sendDueReminders(env), sendAnalyticsHourlyReport(env)])); },
   async fetch(request, env) {
@@ -777,6 +812,10 @@ export default {
       const name = safe(body.name), phone = safe(body.phone), service = safe(body.service), details = safe(body.details);
       const kind = safe(body.kind) || "Заявка";
       if (!name || !phone) return json({ error: "Name and phone are required" }, 400, origin);
+      const leadFields={name,phone,service,details,kind,audience:safe(body.audience),page:safe(body.page)};
+      let crmLead=null;
+      try { crmLead=await persistWebsiteLead(env,leadFields); }
+      catch (error) { console.error("[TrueShine] Website lead CRM persistence failed",{message:String(error?.message||"unknown").slice(0,160)}); }
       const lines = [
         "✨ НОВАЯ ЗАЯВКА TRUE SHINE",
         "Тип: " + kind,
@@ -786,12 +825,14 @@ export default {
         "Услуга: " + service,
         "Комментарий: " + details,
         "Страница: " + safe(body.page),
-        "Время: " + new Date().toISOString()
+        "Время: " + new Date().toISOString(),
+        crmLead ? "CRM ID: " + crmLead.leadId : "CRM: сохранение не подтверждено"
       ];
       try {
         await sendTelegram(env, lines.join("\n"));
-        return json({ ok: true, message: "Lead sent" }, 200, origin);
+        return json({ ok: true, message: "Lead sent", crm: crmLead ? "saved" : "not_saved", leadId: crmLead?.leadId || null }, 200, origin);
       } catch (error) {
+        if (crmLead) return json({ ok: true, message: "Lead saved in CRM; Telegram notification failed", crm: "saved", notification: "failed", leadId: crmLead.leadId }, 200, origin);
         return json({ error: "Telegram delivery is not configured or failed" }, 503, origin);
       }
     }
