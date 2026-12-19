@@ -489,7 +489,7 @@ async function loadTab(){
    const form=el("div","item"),formTitle=el("h3","","Добавить расход бизнеса");
    const category=el("input");category.placeholder="Категория (например, транспорт)";category.maxLength=80;
    const amount=el("input");amount.type="number";amount.step="0.01";amount.min="0.01";amount.placeholder="Сумма, BYN";
-   const date=el("input");date.type="date";date.value=new Date().toISOString().slice(0,10);
+   const date=el("input");date.type="date";date.value=new Date(Date.now()+3*60*60*1000).toISOString().slice(0,10);
    const description=el("input");description.placeholder="Комментарий к расходу";description.maxLength=500;
    const add=el("button","","Сохранить расход");
    add.onclick=async()=>{try{await api("/ai-admin/expenses",{method:"POST",body:JSON.stringify({category:category.value,amount:amount.value,occurred_on:date.value,description:description.value,actor_id:"admin"})});await loadTab()}catch(e){alert(e.message)}};
@@ -540,7 +540,8 @@ async function ensureAIAdminTables(env) {
 async function getAIDirectorMetrics(env) {
   const since = new Date(Date.now()-30*86400000).toISOString();
   const sinceDate = since.slice(0,10);
-  const monthStart = new Date().toISOString().slice(0,7)+"-01";
+  const minskNow = new Date(Date.now()+3*60*60*1000).toISOString();
+  const monthStart = minskNow.slice(0,7)+"-01";
   const [sales,orders,customers,leads,expenses,expenses30] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(amount_minor),0) AS revenue FROM orders WHERE status='paid' AND paid_at>=?").bind(since).first(),
     env.DB.prepare("SELECT status,COUNT(*) AS count FROM orders GROUP BY status").all(),
