@@ -47,3 +47,8 @@ Keep this pull request in draft until the remaining approval flow, price source,
 - Added `AI_DIRECTOR_OPERATING_SYSTEM.md` with role definitions, autonomy boundaries, data-quality rules, privacy requirements and the daily owner-report format. Historical business figures are explicitly marked as unverified.
 - Added a link from the existing CRM toolbar to the separate AI Inbox.
 - GitHub Actions validation completed successfully on the latest workflow commit: Worker JavaScript syntax, both CRM page scripts, migration idempotency, preservation of a legacy data sentinel, and default-OFF automation flags all passed. This is repository-level validation, not a live Cloudflare/D1 end-to-end test.
+
+- Added authenticated, audited CRM actions: human handoff, human replies to Telegram/Instagram conversations, and approve/reject/request-more-details decisions for order requests. Approval requires an explicitly entered final price in BYN and service description; it does not send a booking confirmation to the customer.
+- Updated the AI runtime so conversations already handed to a human no longer receive AI-generated replies. New customer messages remain recorded for the human operator.
+- Extended the AI Inbox with handoff/reply controls and order decision forms. Website-chat outbound replies are intentionally not enabled until a reliable browser polling/notification path is implemented.
+- Important rollout dependency: the operations migration must be applied to the target D1 database before the audited write actions can run. No production migration or deployment has been performed.
