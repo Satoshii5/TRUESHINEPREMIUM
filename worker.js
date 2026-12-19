@@ -476,8 +476,9 @@ async function loadTab(){
     "Средний оплаченный чек: "+money(m.average_paid_order_minor_30d)+"\n"+
     "Клиентов в CRM: "+m.customers_total+"\n"+
     "Новых клиентов за 30 дней: "+m.new_customers_30d+"\n"+
-    "Расходы, внесённые за текущий месяц: "+money(m.expenses_current_month_minor)+"\n"+
-    "Остаток выручки после внесённых расходов: "+money(m.simple_remainder_minor)+"\n"+
+    "Расходы за последние 30 дней: "+money(m.expenses_30d_minor)+"\n"+
+    "Остаток выручки после внесённых расходов за тот же период: "+money(m.simple_remainder_minor)+"\n"+
+    "Расходы с начала месяца: "+money(m.expenses_current_month_minor)+"\n"+
     "Важно: это не чистая прибыль; учтены только расходы, внесённые в AI Manager."
    );
    $("content").append(metrics);
