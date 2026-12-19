@@ -293,8 +293,12 @@ async function handleTelegramAIMessage(env, message, update) {
     body:JSON.stringify({model:env.OPENAI_MODEL || "gpt-4.1-mini",temperature:0.3,max_tokens:650,messages:[{role:"system",content:system},...messages],tools,tool_choice:"auto"})
   });
   if (!response.ok) {
+    const errorPayload = await response.json().catch(() => ({}));
+    const apiError = errorPayload?.error || {};
+    const errorCode = String(apiError.code || apiError.type || "unknown").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60);
     await env.DB.prepare("UPDATE ai_webhook_events SET status='failed',processed_at=?,error_code=? WHERE channel='telegram' AND provider_event_id=?")
-      .bind(new Date().toISOString(),"openai_http_"+response.status,eventKey).run();
+      .bind(new Date().toISOString(),"openai_http_"+response.status+"_"+errorCode,eventKey).run();
+    await telegramAINotifyAdmins(env,"⚠️ TrueShine AI: OpenAI отклонил запрос. HTTP "+response.status+"; код: "+errorCode+". Проверь OPENAI_API_KEY, доступ к модели и биллинг проекта OpenAI. Секреты и текст клиента не передавались.");
     await sendTelegramChat(env,chatId,"Извините, сейчас не удалось подготовить ответ. Попробуйте ещё раз немного позже или позвоните нам: +375 33 684-88-44.");
     return;
   }
