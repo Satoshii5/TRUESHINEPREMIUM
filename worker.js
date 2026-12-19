@@ -455,7 +455,7 @@ document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{tab=b.dataset.
 async function ensureAIAdminTables(env) {
   await ensureTelegramAIStorage(env);
 }
-async function handleAIAdmin(request, env, url, origin) {
+async function handleAIAdmin(request, env, url, origin, body = {}) {
   if (!env.CRM_ADMIN_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.CRM_ADMIN_TOKEN) return json({error:"Unauthorized"},401,origin);
   if (!env.DB) return json({error:"Database unavailable"},503,origin);
   await ensureAIAdminTables(env);
@@ -485,7 +485,6 @@ async function handleAIAdmin(request, env, url, origin) {
   }
   const decisionMatch=url.pathname.match(new RegExp("^/ai-admin/requests/([a-f0-9-]+)/decision$","i"));
   if (decisionMatch && request.method==="POST") {
-    let body={};try{body=await request.json()}catch{return json({error:"Invalid JSON"},400,origin)}
     const decision=String(body.decision||"");
     if(!["approve","reject","request_info"].includes(decision))return json({error:"Invalid decision"},400,origin);
     const req=await env.DB.prepare("SELECT * FROM ai_order_requests WHERE id=?").bind(decisionMatch[1]).first();
