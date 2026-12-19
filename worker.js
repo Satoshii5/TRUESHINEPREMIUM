@@ -471,7 +471,7 @@ async function handleAIAdmin(request, env, url, origin) {
     const rows = await env.DB.prepare("SELECT c.id,c.channel,c.external_user_id,c.customer_id,c.status,c.created_at,c.updated_at,(SELECT body FROM ai_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,(SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id=c.id) AS message_count,(SELECT customer_name FROM ai_order_requests q WHERE q.conversation_id=c.id ORDER BY q.created_at DESC LIMIT 1) AS customer_name FROM ai_conversations c ORDER BY c.updated_at DESC LIMIT 100").all();
     return json({ok:true,conversations:rows.results||[]},200,origin);
   }
-  const msgMatch=url.pathname.match(/^/ai-admin/conversations/([a-f0-9-]+)/messages$/i);
+  const msgMatch=url.pathname.match(new RegExp("^/ai-admin/conversations/([a-f0-9-]+)/messages$","i"));
   if (msgMatch && request.method==="GET") {
     const rows=await env.DB.prepare("SELECT direction,body,created_at FROM ai_messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 200").bind(msgMatch[1]).all();
     return json({ok:true,messages:rows.results||[]},200,origin);
@@ -483,7 +483,7 @@ async function handleAIAdmin(request, env, url, origin) {
       : await env.DB.prepare("SELECT * FROM ai_order_requests ORDER BY created_at DESC LIMIT 100").all();
     return json({ok:true,requests:rows.results||[]},200,origin);
   }
-  const decisionMatch=url.pathname.match(/^/ai-admin/requests/([a-f0-9-]+)/decision$/i);
+  const decisionMatch=url.pathname.match(new RegExp("^/ai-admin/requests/([a-f0-9-]+)/decision$","i"));
   if (decisionMatch && request.method==="POST") {
     let body={};try{body=await request.json()}catch{return json({error:"Invalid JSON"},400,origin)}
     const decision=String(body.decision||"");
