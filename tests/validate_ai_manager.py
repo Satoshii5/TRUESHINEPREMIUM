@@ -33,6 +33,7 @@ for required in (
     'url.pathname === "/crm/ai/audit"',
     'url.pathname === "/crm/ai/settings"',
     "human_handoff",
+    'Approval requires a valid future confirmedDatetime',
     "/crm/ai/marketing/draft",
     "/crm/ai/expenses",
     "ai_business_expenses",
