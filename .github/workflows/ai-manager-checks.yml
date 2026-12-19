@@ -5,6 +5,7 @@ on:
     paths:
       - "worker.js"
       - "crm-ai.html"
+      - "crm.html"
       - "migrations/**"
       - "tests/**"
       - ".github/workflows/ai-manager-checks.yml"
@@ -33,4 +34,5 @@ jobs:
       - name: Validate AI inbox script and additive D1 migration
         run: |
           python tests/validate_ai_manager.py
-          node --check /tmp/trueshine-crm-ai-inline.js
+          node --check /tmp/crm-ai-0.js
+          node --check /tmp/crm-0.js
