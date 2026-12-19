@@ -163,7 +163,7 @@ async function handleTelegramWebhook(request, env, update) {
   if (text && !text.startsWith("/")) {
     try {
       const result = await runAiManager(env, { channel: "telegram", externalUserId: chatId, message: text, conversationId: "telegram_" + chatId.replace(/[^0-9_-]/g, "") , providerMessageId: String(update.update_id || message.message_id || "") });
-      if (!result.duplicate) await sendTelegramChat(env, chatId, result.answer);
+      if (!result.duplicate && result.answer) await sendTelegramChat(env, chatId, result.answer);
     } catch (error) {
       console.error("[TrueShine] Telegram AI reply failed", { message: String(error?.message || "unknown").slice(0, 180) });
       await sendTelegramChat(env, chatId, "Сейчас не получается подготовить ответ. Передал обращение команде TrueShine — пожалуйста, попробуйте немного позже.");
@@ -287,7 +287,7 @@ async function ensureAiManagerTables(env) {
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_order_requests_status ON ai_order_requests(status,created_at)").run();
 }
 async function runAiManager(env, { channel, externalUserId, message, conversationId, providerMessageId }) {
-  if (!env.DB || !env.OPENAI_API_KEY) throw new Error("AI manager dependencies are unavailable");
+  if (!env.DB) throw new Error("AI manager database is unavailable");
   await ensureAiManagerTables(env);
   const now = new Date().toISOString();
   const safeChannel = String(channel || "website").slice(0, 24);
@@ -295,7 +295,7 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
   let id = String(conversationId || "").slice(0, 80);
   if (!/^[a-zA-Z0-9_-]{12,80}$/.test(id)) id = crypto.randomUUID();
   await env.DB.prepare("INSERT OR IGNORE INTO ai_conversations (id,channel,external_user_id,status,created_at,updated_at) VALUES (?,?,?,'open',?,?)").bind(id,safeChannel,safeExternalId,now,now).run();
-  const existing = await env.DB.prepare("SELECT id FROM ai_conversations WHERE id=? AND channel=? AND external_user_id=?").bind(id,safeChannel,safeExternalId).first();
+  const existing = await env.DB.prepare("SELECT id,status FROM ai_conversations WHERE id=? AND channel=? AND external_user_id=?").bind(id,safeChannel,safeExternalId).first();
   if (!existing) throw new Error("Conversation identity mismatch");
   const text = String(message || "").trim().slice(0,2000);
   if (!text) throw new Error("Message is empty");
@@ -310,6 +310,11 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
   if (!existingInbound) {
     await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,?,'inbound',?,?,?)").bind(crypto.randomUUID(),id,safeChannel,text,providerMessageId ? String(providerMessageId).slice(0,180) : null,now).run();
   }
+  if (existing.status === "human_handoff") {
+    await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(now,id).run();
+    return { answer:"", conversationId:id, humanHandoff:true };
+  }
+  if (!env.OPENAI_API_KEY) throw new Error("AI manager OpenAI dependency is unavailable");
   const historyRows = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 12").bind(id).all();
   const history = (historyRows.results || []).reverse().map(row => ({ role: row.direction === "outbound" ? "assistant" : "user", content: row.body }));
   const response = await fetch("https://api.openai.com/v1/responses", {
@@ -384,7 +389,7 @@ async function handleInstagramWebhook(request, env, rawBody, body) {
           providerMessageId: messageId || undefined,
           message: event.message.text
         });
-        if (!result.duplicate) await sendInstagramMessage(env, senderId, result.answer);
+        if (!result.duplicate && result.answer) await sendInstagramMessage(env, senderId, result.answer);
       } catch (error) {
         console.error("[TrueShine] Instagram message processing failed", { message: String(error?.message || "unknown").slice(0, 180) });
       }
