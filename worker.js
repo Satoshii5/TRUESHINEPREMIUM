@@ -791,6 +791,49 @@ export default {
       }
       if (!env.DB) return json({ error: "CRM database is not configured. Add D1 binding named DB." }, 503, origin);
       const safe = v => String(v || "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 1000);
+      // Read-only AI inbox API. All routes remain behind the existing CRM_ADMIN_TOKEN guard.
+      if (url.pathname.startsWith("/crm/ai/")) {
+        await ensureAiManagerTables(env);
+        if (url.pathname === "/crm/ai/overview" && request.method === "GET") {
+          const conversations = await env.DB.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN status='open' THEN 1 ELSE 0 END) AS open_count, SUM(CASE WHEN status='human_handoff' THEN 1 ELSE 0 END) AS handoff_count FROM ai_conversations").first();
+          const orders = await env.DB.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN status='awaiting_details' THEN 1 ELSE 0 END) AS awaiting_details, SUM(CASE WHEN status='pending_approval' THEN 1 ELSE 0 END) AS pending_approval FROM ai_order_requests").first();
+          const channels = await env.DB.prepare("SELECT channel,COUNT(*) AS total FROM ai_conversations GROUP BY channel ORDER BY total DESC").all();
+          const recent = await env.DB.prepare("SELECT direction,COUNT(*) AS total FROM ai_messages WHERE created_at>=? GROUP BY direction").bind(new Date(Date.now()-86400000).toISOString()).all();
+          return json({ conversations: { total:Number(conversations?.total||0), open:Number(conversations?.open_count||0), handoff:Number(conversations?.handoff_count||0) }, orders:{ total:Number(orders?.total||0), awaitingDetails:Number(orders?.awaiting_details||0), pendingApproval:Number(orders?.pending_approval||0) }, channels:channels.results||[], messages24h:recent.results||[], automaticRepliesEnabled:false, orderAutoConfirmationEnabled:false },200,origin);
+        }
+        if (url.pathname === "/crm/ai/conversations" && request.method === "GET") {
+          const limit = Math.max(1,Math.min(100,Number(url.searchParams.get("limit")||30)||30));
+          const offset = Math.max(0,Math.min(10000,Number(url.searchParams.get("offset")||0)||0));
+          const status = safe(url.searchParams.get("status"));
+          const channel = safe(url.searchParams.get("channel"));
+          const q = safe(url.searchParams.get("q")).slice(0,80);
+          const where=[],args=[];
+          if(status){where.push("c.status=?");args.push(status);}
+          if(channel){where.push("c.channel=?");args.push(channel);}
+          if(q){where.push("(c.external_user_id LIKE ? OR EXISTS (SELECT 1 FROM ai_messages m WHERE m.conversation_id=c.id AND m.body LIKE ?))");args.push("%"+q+"%","%"+q+"%");}
+          const sql="SELECT c.id,c.channel,c.external_user_id,c.status,c.created_at,c.updated_at,(SELECT m.body FROM ai_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,(SELECT m.direction FROM ai_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS last_direction,(SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id=c.id) AS message_count,(SELECT COUNT(*) FROM ai_order_requests o WHERE o.conversation_id=c.id AND o.status IN ('awaiting_details','pending_approval')) AS pending_orders FROM ai_conversations c"+(where.length?" WHERE "+where.join(" AND "):"")+" ORDER BY c.updated_at DESC LIMIT ? OFFSET ?";
+          const rows=await env.DB.prepare(sql).bind(...args,limit,offset).all();
+          return json({ conversations:rows.results||[],limit,offset },200,origin);
+        }
+        if (url.pathname.startsWith("/crm/ai/conversations/") && request.method === "GET") {
+          const id=decodeURIComponent(url.pathname.slice("/crm/ai/conversations/".length));
+          if(!id||id.length>100||id.includes("/")) return json({error:"Invalid conversation ID"},400,origin);
+          const conversation=await env.DB.prepare("SELECT id,channel,external_user_id,status,created_at,updated_at FROM ai_conversations WHERE id=?").bind(id).first();
+          if(!conversation) return json({error:"Conversation not found"},404,origin);
+          const messages=await env.DB.prepare("SELECT id,direction,body,provider_message_id,created_at FROM ai_messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 500").bind(id).all();
+          const orders=await env.DB.prepare("SELECT id,channel,customer_name,phone,service,area_m2,address,requested_datetime,details,status,created_at,updated_at FROM ai_order_requests WHERE conversation_id=? ORDER BY created_at DESC").bind(id).all();
+          return json({conversation,messages:messages.results||[],orders:orders.results||[]},200,origin);
+        }
+        if (url.pathname === "/crm/ai/orders" && request.method === "GET") {
+          const status=safe(url.searchParams.get("status"));
+          const limit=Math.max(1,Math.min(100,Number(url.searchParams.get("limit")||50)||50));
+          const where=status?" WHERE r.status=?":"";
+          const query="SELECT r.id,r.conversation_id,r.channel,r.customer_name,r.phone,r.service,r.area_m2,r.address,r.requested_datetime,r.details,r.status,r.created_at,r.updated_at,c.external_user_id,c.status AS conversation_status FROM ai_order_requests r JOIN ai_conversations c ON c.id=r.conversation_id"+where+" ORDER BY r.updated_at DESC LIMIT ?";
+          const rows= status ? await env.DB.prepare(query).bind(status,limit).all() : await env.DB.prepare(query).bind(limit).all();
+          return json({orders:rows.results||[]},200,origin);
+        }
+        return json({error:"Not found"},404,origin);
+      }
       try {
         if (url.pathname === "/crm/telegram/setup-webhook" && request.method === "POST") {
           if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET) return json({ error: "Add TELEGRAM_WEBHOOK_SECRET in Worker secrets before connecting the bot." }, 400, origin);
