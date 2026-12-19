@@ -1,0 +1,11 @@
+name = "trueshine-telegram-leads-staging"
+main = "worker.js"
+compatibility_date = "2026-10-24"
+
+# Isolated staging environment. Never replace this ID with the production D1 ID.
+[[d1_databases]]
+binding = "DB"
+database_name = "trueshine-crm-staging"
+database_id = "19c55a4e-b024-47e1-8ec1-81a675583feb"
+
+# No production cron jobs or live provider webhooks are configured here.
