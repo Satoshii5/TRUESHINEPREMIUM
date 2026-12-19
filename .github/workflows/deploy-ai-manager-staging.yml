@@ -1,0 +1,54 @@
+name: Deploy TrueShine AI Manager (staging)
+
+on:
+  push:
+    branches:
+      - ai-manager-staging
+    paths:
+      - "worker-ai-manager-staging.js"
+      - "wrangler-staging.toml"
+      - ".github/workflows/deploy-ai-manager-staging.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trueshine-ai-manager-staging
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    name: Deploy isolated staging Worker
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout staging branch
+        uses: actions/checkout@v4
+        with:
+          ref: ai-manager-staging
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify staging configuration
+        shell: bash
+        run: |
+          test -f worker-ai-manager-staging.js
+          test -f wrangler-staging.toml
+          grep -q '^name = "trueshine-ai-manager-staging"$' wrangler-staging.toml
+          grep -q '^main = "worker-ai-manager-staging.js"$' wrangler-staging.toml
+          grep -q 'database_name = "trueshine-crm-staging"' wrangler-staging.toml
+          grep -q 'database_id = "19c55a4e-b024-47e1-8ec1-81a675583feb"' wrangler-staging.toml
+          if grep -q 'database_name = "trueshine-crm"' wrangler-staging.toml; then
+            echo "Production database reference detected; refusing deployment."
+            exit 1
+          fi
+
+      - name: Deploy staging Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy --config wrangler-staging.toml
