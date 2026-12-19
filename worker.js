@@ -3,7 +3,7 @@ const ALLOWED_ORIGINS = ["https://satoshii5.github.io", "https://trueshinee.gith
 const SYSTEM_PROMPT = [
   "Ты — вежливый русскоязычный AI-консультант клининговой компании TrueShine в Минске, Беларусь.",
   "Отвечай конкретно и дружелюбно, обычно 2–5 предложений. Не придумывай цены и обещания.",
-  "Цены на сайте — только предварительные ориентиры: экспресс-уборка 2,75 BYN/м² (минимум 88 BYN); поддерживающая 3,75 BYN/м²; генеральная 5,25 BYN/м² (минимум 125 BYN); после ремонта 6,5 BYN/м² (минимум 250 BYN); после пожара 5 BYN/м² (минимум 300 BYN); генеральная уборка кухни от 200 BYN. Подписки: Базовый 291,20 BYN, Комфорт 504,40 BYN, Премиум 928,20 BYN в месяц. Всегда уточняй, что окончательная стоимость подтверждается после уточнения объекта.",
+  "Цены на сайте — только предварительные ориентиры: экспресс-уборка 2,75 BYN/м² (минимум 88 BYN); поддерживающая 3,1875 BYN/м²; генеральная 5,25 BYN/м² (минимум 125 BYN); после ремонта 6,5 BYN/м² (минимум 250 BYN); после пожара 6,25 BYN/м² (минимум 375 BYN); генеральная уборка кухни от 200 BYN; стандартный санузел 80 BYN, генеральный 150 BYN; духовка и холодильник по 30 BYN; стены ванной 55 BYN; химчистка стула от 100 BYN, каждого следующего +25%; двухместный диван от 120 BYN, каждое следующее звено +25%; матрасы 130/160/200 BYN. Подписки: Базовый 291,20 BYN, Комфорт 504,40 BYN, Премиум 928,20 BYN в месяц. Всегда уточняй, что окончательная стоимость подтверждается после уточнения объекта.",
   "В калькуляторе отдельные процентные дополнительные услуги могут увеличивать расчёт на 20% каждая; фиксированные дополнения рассчитываются отдельно. Не обещай точную смету без данных об объекте и составе работ.",
   "Услуги: поддерживающая и генеральная уборка, уборка после ремонта и пожара, генеральная уборка кухни, химчистка мебели, чистка ковролина, комплексный клининг и аутсорсинг персонала.",
   "Телефоны: +375 33 684-88-44 и +375 25 908-51-27. Не утверждай, что заявка уже отправлена, пока сервер не подтвердил отправку.",
@@ -160,9 +160,185 @@ async function handleTelegramWebhook(request, env, update) {
     await sendTelegramChat(env, chatId, "Готово! Telegram привязан к вашему профилю TrueShine. Теперь сюда могут приходить подтверждения заказов, напоминания и уведомления об оплате.", { remove_keyboard: true });
     return new Response("ok", { status: 200 });
   }
+  if (text && !text.startsWith("/")) {
+    if (String(env.TELEGRAM_AI_ENABLED || "").toLowerCase() !== "true") {
+      await sendTelegramChat(env, chatId, "Чтобы привязать аккаунт TrueShine, отправьте /start и нажмите «Поделиться моим номером».");
+      return new Response("ok", { status: 200 });
+    }
+    try { await handleTelegramAIMessage(env, message, update); }
+    catch (error) {
+      console.error("[TrueShine AI] Telegram handler failed", { message: String(error?.message || "unknown").slice(0, 180) });
+      try { await sendTelegramChat(env, chatId, "Извините, произошла временная ошибка. Попробуйте ещё раз или позвоните нам: +375 33 684-88-44."); } catch {}
+    }
+    return new Response("ok", { status: 200 });
+  }
   await sendTelegramChat(env, chatId, "Чтобы привязать аккаунт TrueShine, отправьте /start и нажмите «Поделиться моим номером».");
   return new Response("ok", { status: 200 });
 }
+
+async function ensureTelegramAIStorage(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_conversations (id TEXT PRIMARY KEY,channel TEXT NOT NULL,external_user_id TEXT NOT NULL,customer_id TEXT,status TEXT NOT NULL DEFAULT 'open',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(channel,external_user_id,id))").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_messages (id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES ai_conversations(id),channel TEXT NOT NULL,direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),body TEXT NOT NULL,provider_message_id TEXT,created_at TEXT NOT NULL,UNIQUE(channel,provider_message_id))").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_order_requests (id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES ai_conversations(id),channel TEXT NOT NULL,customer_name TEXT,phone TEXT,service TEXT,area_m2 REAL,address TEXT,requested_datetime TEXT,details TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'awaiting_details',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,reviewed_by TEXT,reviewed_at TEXT)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_webhook_events (id TEXT PRIMARY KEY,channel TEXT NOT NULL,provider_event_id TEXT NOT NULL,received_at TEXT NOT NULL,processed_at TEXT,status TEXT NOT NULL DEFAULT 'received',error_code TEXT)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_order_decisions (id TEXT PRIMARY KEY,request_id TEXT NOT NULL,decision TEXT NOT NULL,actor_id TEXT NOT NULL,approved_service TEXT,final_price_minor INTEGER,currency TEXT,confirmed_datetime TEXT,admin_note TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_admin_audit (id TEXT PRIMARY KEY,actor_id TEXT NOT NULL,action TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,before_json TEXT,after_json TEXT,created_at TEXT NOT NULL)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_order_requests_status ON ai_order_requests(status)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation ON ai_messages(conversation_id)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_conversations_customer ON ai_conversations(customer_id)").run();
+}
+async function getAIConversation(env, channel, externalUserId) {
+  const found = await env.DB.prepare("SELECT id FROM ai_conversations WHERE channel=? AND external_user_id=? AND status='open' ORDER BY updated_at DESC LIMIT 1").bind(channel,String(externalUserId)).first();
+  if (found) return found.id;
+  const id = crypto.randomUUID(), t = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO ai_conversations (id,channel,external_user_id,status,created_at,updated_at) VALUES (?,?,?,'open',?,?)").bind(id,channel,String(externalUserId),t,t).run();
+  return id;
+}
+async function telegramAIConversation(env, chatId) {
+  return getAIConversation(env, "telegram", chatId);
+}
+async function telegramAINotifyAdmins(env, summary) {
+  if (!env.TELEGRAM_BOT_TOKEN) return false;
+  const ids = String(env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(x => /^\d+$/.test(x));
+  const recipients = [...new Set([...ids, ...(env.TELEGRAM_CHAT_ID ? [String(env.TELEGRAM_CHAT_ID)] : [])])];
+  if (!recipients.length) return false;
+  let delivered = false;
+  for (const id of recipients) {
+    try { await sendTelegramChat(env,id,summary); delivered = true; }
+    catch (error) { console.error("[TrueShine AI] Admin notification failed", { recipientConfigured: true }); }
+  }
+  return delivered;
+}
+async function telegramAICreateRequest(env, conversationId, fields) {
+  const cleanField = (v,max=500) => String(v ?? "").replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,max);
+  const name = cleanField(fields.customer_name,120) || null;
+  const phone = cleanField(fields.phone,40) || null;
+  const service = cleanField(fields.service,160) || null;
+  const areaValue = Number(fields.area_m2);
+  const area = Number.isFinite(areaValue) && areaValue > 0 && areaValue <= 100000 ? areaValue : null;
+  const address = cleanField(fields.address,300) || null;
+  const requested = cleanField(fields.requested_datetime,120) || null;
+  const details = cleanField(fields.details,1500);
+  const id = crypto.randomUUID(), t = new Date().toISOString();
+  let customerId = null;
+  if (phone) {
+    const normalized = normalizePhone(phone);
+    const rows = await env.DB.prepare("SELECT id,phone FROM customers WHERE phone IS NOT NULL LIMIT 5000").all();
+    const match = (rows.results || []).find(x => normalizePhone(x.phone) === normalized);
+    if (match) customerId = match.id;
+  }
+  if (customerId) await env.DB.prepare("UPDATE ai_conversations SET customer_id=?,updated_at=? WHERE id=? AND customer_id IS NULL").bind(customerId,t,conversationId).run();
+  await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,customer_name,phone,service,area_m2,address,requested_datetime,details,status,created_at,updated_at) VALUES (?,?,'telegram',?,?,?,?,?,?,?,'awaiting_details',?,?)")
+    .bind(id,conversationId,name,phone,service,area,address,requested,details,t,t).run();
+  const summary = [
+    "🧹 НОВАЯ AI-ЗАЯВКА TRUESHINE",
+    "Канал: Telegram",
+    "Имя: " + (name || "не указано"),
+    "Телефон: " + (phone || "не указан"),
+    "Услуга: " + (service || "не указана"),
+    "Площадь: " + (area ? area + " м²" : "не указана"),
+    "Адрес: " + (address || "не указан"),
+    "Дата/время: " + (requested || "не указаны"),
+    "Детали: " + (details || "—"),
+    "ID заявки: " + id,
+    "Статус: ожидает проверки менеджером; заказ не подтверждён."
+  ].join("\n");
+  const notified = await telegramAINotifyAdmins(env,summary);
+  return { id, notified };
+}
+async function handleTelegramAIMessage(env, message, update) {
+  if (!env.OPENAI_API_KEY) {
+    await sendTelegramChat(env,message.chat.id,"Сейчас AI-консультант временно недоступен. Оставьте номер телефона или позвоните нам: +375 33 684-88-44.");
+    return;
+  }
+  await ensureTelegramAIStorage(env);
+  const chatId = String(message.chat.id), userText = String(message.text || "").trim().slice(0,4000);
+  if (!userText) return;
+  const eventKey = String(update?.update_id ?? (chatId + ":" + message.message_id));
+  const existing = await env.DB.prepare("SELECT id,status FROM ai_webhook_events WHERE channel='telegram' AND provider_event_id=? LIMIT 1").bind(eventKey).first();
+  if (existing && existing.status === "processed") return;
+  if (!existing) {
+    await env.DB.prepare("INSERT INTO ai_webhook_events (id,channel,provider_event_id,received_at,status) VALUES (?,'telegram',?,?,'received')")
+      .bind(crypto.randomUUID(),eventKey,new Date().toISOString()).run();
+  }
+  const conversationId = await telegramAIConversation(env,chatId), now = new Date().toISOString();
+  const providerMessageId = "tg:" + chatId + ":" + String(message.message_id || eventKey);
+  const prior = await env.DB.prepare("SELECT id FROM ai_messages WHERE channel='telegram' AND provider_message_id=?").bind(providerMessageId).first();
+  if (!prior) {
+    await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'telegram','inbound',?,?,?)")
+      .bind(crypto.randomUUID(),conversationId,userText,providerMessageId,now).run();
+  }
+  const history = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 16").bind(conversationId).all();
+  const messages = (history.results || []).reverse().map(x => ({ role:x.direction === "inbound" ? "user" : "assistant", content:x.body }));
+  const tools = [{
+    type:"function",
+    function:{
+      name:"submit_order_request",
+      description:"Создать предварительную заявку только если клиент явно хочет заказать услугу или просит оформить заявку И уже сообщил имя, действующий номер телефона и услугу. Не создавать заявку только из-за вопроса о цене. Адрес и желаемое время уточняй по возможности; неизвестные необязательные данные передавай пустыми строками, area_m2=0.",
+      parameters:{
+        type:"object",
+        properties:{
+          customer_name:{type:"string"},phone:{type:"string"},service:{type:"string"},
+          area_m2:{type:"number"},address:{type:"string"},requested_datetime:{type:"string"},details:{type:"string"}
+        },
+        required:["customer_name","phone","service","area_m2","address","requested_datetime","details"],
+        additionalProperties:false
+      }
+    }
+  }];
+  const system = SYSTEM_PROMPT + "\n\nТы работаешь в Telegram TrueShine. Задавай только один уточняющий вопрос за раз. Не утверждай, что заказ подтверждён. Не отправляй клиента заполнять форму сайта: помоги оформить предварительную заявку прямо в чате. Сначала собери имя, действующий телефон и услугу; по возможности уточни площадь, адрес, дату и время. При явной просьбе клиента создать заявку и наличии имени, телефона и услуги вызови submit_order_request. Стоимость и свободное время окончательно подтверждает менеджер.";
+  const response = await fetch("https://api.openai.com/v1/chat/completions",{
+    method:"POST",
+    headers:{Authorization:"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},
+    body:JSON.stringify({model:env.OPENAI_MODEL || "gpt-4.1-mini",temperature:0.3,max_tokens:650,messages:[{role:"system",content:system},...messages],tools,tool_choice:"auto"})
+  });
+  if (!response.ok) {
+    await env.DB.prepare("UPDATE ai_webhook_events SET status='failed',processed_at=?,error_code=? WHERE channel='telegram' AND provider_event_id=?")
+      .bind(new Date().toISOString(),"openai_http_"+response.status,eventKey).run();
+    await sendTelegramChat(env,chatId,"Извините, сейчас не удалось подготовить ответ. Попробуйте ещё раз немного позже или позвоните нам: +375 33 684-88-44.");
+    return;
+  }
+  const payload = await response.json(), choice = payload.choices?.[0]?.message;
+  if (!choice) throw new Error("OpenAI returned an empty Telegram response");
+  let answer = String(choice.content || "").trim(), order = null;
+  const call = (choice.tool_calls || []).find(x => x.function?.name === "submit_order_request");
+  if (call) {
+    let fields = {};
+    try { fields = JSON.parse(call.function.arguments || "{}"); } catch { fields = {}; }
+    const cleanPhone = normalizePhone(fields.phone);
+    const missingQuestion = !String(fields.customer_name || "").trim()
+      ? "Как к вам обращаться?"
+      : (!/^\d{7,15}$/.test(cleanPhone)
+        ? "Укажите, пожалуйста, действующий номер телефона в международном формате, например +375..."
+        : (!String(fields.service || "").trim() ? "Какую услугу TrueShine вы хотите заказать?" : ""));
+    if (missingQuestion) {
+      answer = missingQuestion;
+    } else {
+    order = await telegramAICreateRequest(env,conversationId,fields);
+    const toolMessages = messages.concat([
+      {role:"assistant",content:choice.content || null,tool_calls:[call]},
+      {role:"tool",tool_call_id:call.id,content:JSON.stringify({request_created:true,request_id:order.id,manager_notified:order.notified,order_confirmed:false})}
+    ]);
+    const followup = await fetch("https://api.openai.com/v1/chat/completions",{
+      method:"POST",headers:{Authorization:"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},
+      body:JSON.stringify({model:env.OPENAI_MODEL || "gpt-4.1-mini",temperature:0.3,max_tokens:400,messages:[{role:"system",content:system},...toolMessages]})
+    });
+    if (followup.ok) {
+      const followData = await followup.json();
+      answer = String(followData.choices?.[0]?.message?.content || "").trim();
+    }
+    if (!answer) answer = "Спасибо! Я передал вашу заявку менеджеру TrueShine. Менеджер уточнит стоимость и возможность выбранного времени. Пока заказ не считается подтверждённым.";
+    }
+  }
+  if (!answer) answer = "Подскажите, пожалуйста, немного подробнее, чтобы я мог помочь.";
+  const sent = await sendTelegramChat(env,chatId,answer);
+  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'telegram','outbound',?,?,?)")
+    .bind(crypto.randomUUID(),conversationId,answer,"tg:"+chatId+":"+String(sent.result?.message_id || crypto.randomUUID()),new Date().toISOString()).run();
+  await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(new Date().toISOString(),conversationId).run();
+  await env.DB.prepare("UPDATE ai_webhook_events SET status='processed',processed_at=? WHERE channel='telegram' AND provider_event_id=?")
+    .bind(new Date().toISOString(),eventKey).run();
+}
+
 async function notifyCustomer(env, customer, subject, message) {
   const result = { email: "skipped", telegram: "skipped" };
   if (customer.email && env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) {
@@ -267,6 +443,253 @@ async function sendAnalyticsHourlyReport(env) {
   await sendTelegram(env,message);
   await env.DB.prepare("INSERT OR IGNORE INTO analytics_reports (report_hour,sent_at) VALUES (?,?)").bind(hourKey,new Date().toISOString()).run();
 }
+
+const AI_ADMIN_HTML = `<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TrueShine AI Manager</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,sans-serif;background:#101914;color:#f2eee4}*{box-sizing:border-box}body{margin:0;padding:20px;max-width:1180px;margin:auto}.brand{color:#d7c49a;letter-spacing:.18em;font-size:12px}h1{font-size:26px;margin:8px 0 18px}.card{background:#19251e;border:1px solid #34463a;border-radius:16px;padding:18px;margin:14px 0}input,button,select{font:inherit;border-radius:10px;padding:11px;border:1px solid #526356;background:#101914;color:#f2eee4}input{width:100%;margin:8px 0}button{cursor:pointer;background:#cdbb91;color:#172019;border:0;font-weight:700}.secondary{background:#34463a;color:white}.danger{background:#874e48;color:white}.tabs,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.tabs button{flex:1;min-width:110px}.muted{color:#b6c0b5;font-size:13px}.item{border-top:1px solid #34463a;padding:14px 0}.item h3{margin:0 0 7px;font-size:16px}.pill{display:inline-block;border:1px solid #60715f;padding:3px 8px;border-radius:99px;font-size:12px;color:#d7c49a}.hidden{display:none}.error{color:#ffaaa0}.ok{color:#b9d6a8}.detail{white-space:pre-wrap;overflow-wrap:anywhere;background:#101914;padding:12px;border-radius:10px;margin:8px 0}.row>*{flex:1}@media(max-width:600px){body{padding:12px}.row{display:block}.row>*{width:100%;margin:4px 0}}
+</style></head><body><div class="brand">TRUESHINE PREMIUM · MINSK</div><h1>AI Manager — рабочая панель</h1>
+<section class="card" id="login"><b>Защищённый вход</b><p class="muted">Введите CRM_ADMIN_TOKEN из секретов Cloudflare. Токен остаётся только в памяти этой страницы.</p><input id="token" type="password" autocomplete="off" placeholder="Токен администратора"><button id="connect">Войти</button><p id="loginmsg" class="muted"></p></section>
+<section id="app" class="hidden"><div class="row"><div class="card"><div class="muted">Диалогов</div><h2 id="conversationCount">—</h2></div><div class="card"><div class="muted">AI-заявок</div><h2 id="requestCount">—</h2></div><div class="card"><div class="muted">Клиентов CRM</div><h2 id="customerCount">—</h2></div></div>
+<div class="tabs"><button data-tab="conversations" class="secondary">Диалоги</button><button data-tab="requests" class="secondary">Заявки</button><button data-tab="customers" class="secondary">Клиенты</button><button data-tab="director" class="secondary">ИИ-директор</button></div>
+<div class="card"><div class="row"><h2 id="heading">Диалоги</h2><select id="filter"><option value="">Все статусы</option><option value="awaiting_details">Ожидают уточнения</option><option value="approved">Одобрены</option><option value="rejected">Отклонены</option></select><button id="refresh" class="secondary">Обновить</button></div><div id="content" class="muted">Загрузка…</div></div>
+<div id="messagesModal" class="card hidden"><div class="row"><h2>История диалога</h2><button id="closeMessages" class="secondary">Закрыть</button></div><div id="messages"></div></div>
+</section>
+<script>
+let token="",tab="conversations";const $=id=>document.getElementById(id);
+async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json",...(opts.headers||{})}});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.error||"Ошибка запроса");return d}
+function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n}
+function showError(e){$("content").textContent=e.message;$("content").className="error"}
+async function refresh(){try{const s=await api("/ai-admin/summary");$("conversationCount").textContent=s.conversations;$("requestCount").textContent=s.requests;$("customerCount").textContent=s.customers;await loadTab()}catch(e){showError(e)}}
+async function loadTab(){
+ try{
+  $("content").replaceChildren();
+  if(tab==="director"){
+   $("heading").textContent="ИИ-директор";
+   $("filter").classList.add("hidden");
+   const d=await api("/ai-admin/director"),m=d.metrics;
+   const money=v=>(Number(v||0)/100).toLocaleString("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:2})+" BYN";
+   const metrics=el("div","detail",
+    "Период: последние 30 дней\n"+
+    "Оплаченных заказов: "+m.paid_orders_30d+"\n"+
+    "Полученная выручка: "+money(m.paid_revenue_minor_30d)+"\n"+
+    "Средний оплаченный чек: "+money(m.average_paid_order_minor_30d)+"\n"+
+    "Клиентов в CRM: "+m.customers_total+"\n"+
+    "Новых клиентов за 30 дней: "+m.new_customers_30d+"\n"+
+    "Расходы за последние 30 дней: "+money(m.expenses_30d_minor)+"\n"+
+    "Остаток выручки после внесённых расходов за тот же период: "+money(m.simple_remainder_minor)+"\n"+
+    "Расходы с начала месяца: "+money(m.expenses_current_month_minor)+"\n"+
+    "Важно: это не чистая прибыль; учтены только расходы, внесённые в AI Manager."
+   );
+   $("content").append(metrics);
+   const analyze=el("button","","Сформировать анализ ИИ-директора");
+   const analysis=el("div","detail","Нажмите кнопку, чтобы получить управленческий анализ.");
+   analyze.onclick=async()=>{analyze.disabled=true;analyze.textContent="Анализирую…";try{const result=await api("/ai-admin/director/analyze",{method:"POST",body:"{}"});analysis.textContent=result.analysis||"Недостаточно данных."}catch(e){analysis.textContent=e.message}finally{analyze.disabled=false;analyze.textContent="Сформировать анализ ИИ-директора"}};
+   $("content").append(analyze,analysis);
+   const form=el("div","item"),formTitle=el("h3","","Добавить расход бизнеса");
+   const category=el("input");category.placeholder="Категория (например, транспорт)";category.maxLength=80;
+   const amount=el("input");amount.type="number";amount.step="0.01";amount.min="0.01";amount.placeholder="Сумма, BYN";
+   const date=el("input");date.type="date";date.value=new Date(Date.now()+3*60*60*1000).toISOString().slice(0,10);
+   const description=el("input");description.placeholder="Комментарий к расходу";description.maxLength=500;
+   const add=el("button","","Сохранить расход");
+   add.onclick=async()=>{try{await api("/ai-admin/expenses",{method:"POST",body:JSON.stringify({category:category.value,amount:amount.value,occurred_on:date.value,description:description.value,actor_id:"admin"})});await loadTab()}catch(e){alert(e.message)}};
+   form.append(formTitle,category,amount,date,description,add);
+   $("content").append(form);
+   const expenseData=await api("/ai-admin/expenses");
+   const expenseTitle=el("h3","","Последние расходы");
+   $("content").append(expenseTitle);
+   if(!expenseData.expenses.length){$("content").append(el("p","muted","Расходы ещё не внесены."))}
+   for(const item of expenseData.expenses.slice(0,10)){
+    $("content").append(el("p","muted",item.occurred_on+" · "+item.category+" · "+money(item.amount_minor)+" · "+(item.description||"—")));
+   }
+   return;
+  }
+  $("heading").textContent=tab==="conversations"?"Диалоги клиентов":tab==="requests"?"Заявки клиентов":"Клиенты и статусы";
+  $("filter").classList.toggle("hidden",tab!=="requests");
+  const path=tab==="conversations"?"/ai-admin/conversations":tab==="requests"?"/ai-admin/requests"+($("filter").value?"?status="+encodeURIComponent($("filter").value):""):"/ai-admin/customers";
+  const d=await api(path);
+  const list=tab==="conversations"?d.conversations:tab==="requests"?d.requests:d.customers;
+  if(!list.length){$("content").textContent="Записей пока нет.";return}
+  for(const q of list){
+   const card=el("article","item");
+   const title=el("h3","",tab==="conversations"?(q.customer_name||"Диалог")+" · "+q.channel:tab==="requests"?(q.customer_name||"Клиент без имени")+" · "+(q.service||"Услуга не указана"):(q.name||"Клиент")+" · "+(q.phone||""));
+   const meta=el("p","muted",tab==="conversations"?["Последнее сообщение: "+(q.last_message||"—"),"Обновлён: "+q.updated_at,"Сообщений: "+q.message_count,"Статус: "+q.status].join(" | "):tab==="requests"?["Телефон: "+(q.phone||"—"),"Площадь: "+(q.area_m2?q.area_m2+" м²":"—"),"Адрес: "+(q.address||"—"),"Когда: "+(q.requested_datetime||"—"),"Канал: "+q.channel,"Статус: "+q.status,"Детали: "+(q.details||"—")].join(" | "):["Телефон: "+q.phone,"Email: "+(q.email||"—"),"Статус клиента: "+(q.client_status||"Новый"),"Оплаченных заказов: "+q.paid_orders,"Telegram привязан: "+(q.telegram_chat_id?"да":"нет")].join(" | "));
+   card.append(title,meta);
+   if(tab==="conversations"){const b=el("button","secondary","Открыть переписку");b.onclick=()=>loadMessages(q.id);card.append(b)}
+   if(tab==="requests"){
+    const actions=el("div","row");
+    for(const [label,decision,cls] of [["Принять обращение","approve",""],["Отклонить","reject","danger"],["Запросить данные","request_info","secondary"]]){
+     const b=el("button",cls,label);
+     b.onclick=async()=>{try{await api("/ai-admin/requests/"+q.id+"/decision",{method:"POST",body:JSON.stringify({decision,actor_id:"admin"})});await refresh()}catch(e){alert(e.message)}};
+     actions.append(b);
+    }
+    card.append(actions);
+   }
+   $("content").append(card);
+  }
+ }catch(e){showError(e)}
+}
+async function loadMessages(id){try{const d=await api("/ai-admin/conversations/"+id+"/messages");$("messages").replaceChildren();for(const m of d.messages){const block=el("div","detail",(m.direction==="inbound"?"Клиент":"TrueShine")+" · "+m.created_at+"\n"+m.body);$("messages").append(block)}$("messagesModal").classList.remove("hidden")}catch(e){alert(e.message)}}
+$("connect").onclick=async()=>{token=$("token").value.trim();try{await api("/ai-admin/summary");$("login").classList.add("hidden");$("app").classList.remove("hidden");await refresh()}catch(e){token="";$("loginmsg").textContent=e.message;$("loginmsg").className="error"}};
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{tab=b.dataset.tab;loadTab()});$("refresh").onclick=refresh;$("filter").onchange=loadTab;$("closeMessages").onclick=()=>$("messagesModal").classList.add("hidden");
+</script></body></html>`;
+async function ensureAIAdminTables(env) {
+  await ensureTelegramAIStorage(env);
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_business_expenses (id TEXT PRIMARY KEY,category TEXT NOT NULL,amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0),currency TEXT NOT NULL DEFAULT 'BYN' CHECK(currency='BYN'),occurred_on TEXT NOT NULL,description TEXT NOT NULL DEFAULT '',source_reference TEXT NOT NULL DEFAULT '',created_by TEXT NOT NULL,created_at TEXT NOT NULL)").run();
+}
+async function getAIDirectorMetrics(env) {
+  const since = new Date(Date.now()-30*86400000).toISOString();
+  const sinceDate = since.slice(0,10);
+  const minskNow = new Date(Date.now()+3*60*60*1000).toISOString();
+  const monthStart = minskNow.slice(0,7)+"-01";
+  const [sales,orders,customers,leads,expenses,expenses30] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(amount_minor),0) AS revenue FROM orders WHERE status='paid' AND paid_at>=?").bind(since).first(),
+    env.DB.prepare("SELECT status,COUNT(*) AS count FROM orders GROUP BY status").all(),
+    env.DB.prepare("SELECT COUNT(*) AS total,SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS new_count FROM customers WHERE client_status<>'Удалён'").bind(since).first(),
+    env.DB.prepare("SELECT status,COUNT(*) AS count FROM ai_order_requests WHERE created_at>=? GROUP BY status").bind(since).all(),
+    env.DB.prepare("SELECT COALESCE(SUM(amount_minor),0) AS total FROM ai_business_expenses WHERE occurred_on>=?").bind(monthStart).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(amount_minor),0) AS total FROM ai_business_expenses WHERE occurred_on>=?").bind(sinceDate).first()
+  ]);
+  const paidRevenue = Number(sales?.revenue||0), expenseTotal = Number(expenses?.total||0), expense30 = Number(expenses30?.total||0);
+  return {
+    period_days:30,
+    paid_orders_30d:Number(sales?.count||0),
+    paid_revenue_minor_30d:paidRevenue,
+    average_paid_order_minor_30d:Number(sales?.count||0)?Math.round(paidRevenue/Number(sales.count)):0,
+    customers_total:Number(customers?.total||0),
+    new_customers_30d:Number(customers?.new_count||0),
+    orders_by_status:orders.results||[],
+    ai_requests_30d:leads.results||[],
+    expenses_current_month_minor:expenseTotal,
+    expenses_30d_minor:expense30,
+    simple_remainder_minor:paidRevenue-expense30,
+    currency:"BYN"
+  };
+}
+async function handleAIAdmin(request, env, url, origin, body = {}) {
+  if (!env.CRM_ADMIN_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.CRM_ADMIN_TOKEN) return json({error:"Unauthorized"},401,origin);
+  if (!env.DB) return json({error:"Database unavailable"},503,origin);
+  await ensureAIAdminTables(env);
+  if (url.pathname === "/ai-admin/director" && request.method === "GET") {
+    const metrics=await getAIDirectorMetrics(env);
+    return json({ok:true,metrics},200,origin);
+  }
+  if (url.pathname === "/ai-admin/director/analyze" && request.method === "POST") {
+    if (!env.OPENAI_API_KEY) return json({error:"AI provider is not configured"},503,origin);
+    const metrics=await getAIDirectorMetrics(env);
+    const response=await fetch("https://api.openai.com/v1/responses",{
+      method:"POST",
+      headers:{Authorization:"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},
+      body:JSON.stringify({
+        model:env.OPENAI_MODEL||"gpt-4.1-mini",
+        instructions:"Ты — ИИ-директор TrueShine Premium, клининговой компании в Минске. Анализируй только переданные агрегированные показатели за период. Не выдумывай данные и не выдавай простую разницу выручки и расходов за чистую прибыль: расходов может быть учтено не полностью. Дай краткую оценку, 3 главных наблюдения, риски и 3 конкретных действия на ближайшие 7 дней. Если данных мало — прямо скажи, чего не хватает.",
+        input:JSON.stringify(metrics),
+        max_output_tokens:700
+      })
+    });
+    if(!response.ok) return json({error:"AI director analysis is temporarily unavailable"},502,origin);
+    const data=await response.json();
+    let analysis=String(data.output_text||"");
+    if(!analysis&&Array.isArray(data.output)) for(const item of data.output) for(const part of (item.content||[])) if(part.type==="output_text") analysis+=part.text||"";
+    return json({ok:true,metrics,analysis:analysis||"Недостаточно данных для анализа."},200,origin);
+  }
+  if (url.pathname === "/ai-admin/expenses" && request.method === "GET") {
+    const rows=await env.DB.prepare("SELECT id,category,amount_minor,currency,occurred_on,description,created_at FROM ai_business_expenses ORDER BY occurred_on DESC,created_at DESC LIMIT 100").all();
+    return json({ok:true,expenses:rows.results||[]},200,origin);
+  }
+  if (url.pathname === "/ai-admin/expenses" && request.method === "POST") {
+    const category=String(body.category||"").trim().slice(0,80),amount=Number(body.amount),occurred=String(body.occurred_on||new Date().toISOString().slice(0,10));
+    const description=String(body.description||"").replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,500);
+    const occurredDate=new Date(occurred+"T00:00:00Z");
+    if(!category||!Number.isFinite(amount)||amount<=0||amount>10000000||!/^\d{4}-\d{2}-\d{2}$/.test(occurred)||!Number.isFinite(occurredDate.getTime())||occurredDate.toISOString().slice(0,10)!==occurred) return json({error:"Укажите категорию, сумму и корректную дату расхода."},400,origin);
+    const id=crypto.randomUUID(),t=new Date().toISOString();
+    await env.DB.prepare("INSERT INTO ai_business_expenses (id,category,amount_minor,currency,occurred_on,description,source_reference,created_by,created_at) VALUES (?,?,?,'BYN',?,?, '',?,?)")
+      .bind(id,category,Math.round(amount*100),occurred,description,String(body.actor_id||"admin").slice(0,120),t).run();
+    return json({ok:true,id},201,origin);
+  }
+  if (url.pathname === "/ai-admin/summary" && request.method === "GET") {
+    const [c,r,u] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n FROM ai_conversations").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM ai_order_requests").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE client_status<>'Удалён'").first()
+    ]);
+    return json({ok:true,conversations:Number(c?.n||0),requests:Number(r?.n||0),customers:Number(u?.n||0)},200,origin);
+  }
+  if (url.pathname === "/ai-admin/conversations" && request.method === "GET") {
+    const rows = await env.DB.prepare("SELECT c.id,c.channel,c.external_user_id,c.customer_id,c.status,c.created_at,c.updated_at,(SELECT body FROM ai_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,(SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id=c.id) AS message_count,(SELECT customer_name FROM ai_order_requests q WHERE q.conversation_id=c.id ORDER BY q.created_at DESC LIMIT 1) AS customer_name FROM ai_conversations c ORDER BY c.updated_at DESC LIMIT 100").all();
+    return json({ok:true,conversations:rows.results||[]},200,origin);
+  }
+  const msgMatch=url.pathname.match(new RegExp("^/ai-admin/conversations/([a-f0-9-]+)/messages$","i"));
+  if (msgMatch && request.method==="GET") {
+    const rows=await env.DB.prepare("SELECT direction,body,created_at FROM ai_messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 200").bind(msgMatch[1]).all();
+    return json({ok:true,messages:rows.results||[]},200,origin);
+  }
+  if (url.pathname === "/ai-admin/requests" && request.method === "GET") {
+    const status=String(url.searchParams.get("status")||"").slice(0,40);
+    const rows=status
+      ? await env.DB.prepare("SELECT * FROM ai_order_requests WHERE status=? ORDER BY created_at DESC LIMIT 100").bind(status).all()
+      : await env.DB.prepare("SELECT * FROM ai_order_requests ORDER BY created_at DESC LIMIT 100").all();
+    return json({ok:true,requests:rows.results||[]},200,origin);
+  }
+  const decisionMatch=url.pathname.match(new RegExp("^/ai-admin/requests/([a-f0-9-]+)/decision$","i"));
+  if (decisionMatch && request.method==="POST") {
+    const decision=String(body.decision||"");
+    if(!["approve","reject","request_info"].includes(decision))return json({error:"Invalid decision"},400,origin);
+    const req=await env.DB.prepare("SELECT * FROM ai_order_requests WHERE id=?").bind(decisionMatch[1]).first();
+    if(!req)return json({error:"Request not found"},404,origin);
+    const status=decision==="approve"?"approved":decision==="reject"?"rejected":"awaiting_details";
+    const actor=String(body.actor_id||"admin").slice(0,120),note=String(body.admin_note||"").slice(0,1000),t=new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO ai_order_decisions (id,request_id,decision,actor_id,approved_service,final_price_minor,currency,confirmed_datetime,admin_note,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),req.id,decision,actor,req.service,null,null,req.requested_datetime,note,t),
+      env.DB.prepare("UPDATE ai_order_requests SET status=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?").bind(status,actor,t,t,req.id),
+      env.DB.prepare("INSERT INTO ai_admin_audit (id,actor_id,action,entity_type,entity_id,after_json,created_at) VALUES (?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),actor,"ai_request_"+decision,"ai_order_request",req.id,JSON.stringify({status,note}),t)
+    ]);
+    return json({ok:true,requestId:req.id,status},200,origin);
+  }
+  if (url.pathname === "/ai-admin/customers" && request.method === "GET") {
+    const rows=await env.DB.prepare("SELECT id,name,phone,email,telegram_chat_id,client_status,paid_orders,created_at,updated_at FROM customers WHERE client_status<>'Удалён' ORDER BY updated_at DESC LIMIT 200").all();
+    return json({ok:true,customers:rows.results||[]},200,origin);
+  }
+  return json({error:"Not found"},404,origin);
+}
+
+
+async function persistWebsiteLead(env, fields) {
+  if (!env.DB) return null;
+  await ensureTelegramAIStorage(env);
+  const digits=normalizePhone(fields.phone);
+  if (!/^\d{7,15}$/.test(digits)) throw new Error("Invalid lead phone");
+  const existingRows=await env.DB.prepare("SELECT id,phone FROM customers WHERE phone IS NOT NULL LIMIT 5000").all();
+  let customer=(existingRows.results||[]).find(row=>normalizePhone(row.phone)===digits);
+  const now=new Date().toISOString();
+  if (!customer) {
+    const customerId=crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO customers (id,name,phone,created_at,updated_at) VALUES (?,?,?,?,?)")
+      .bind(customerId,fields.name,fields.phone,now,now).run();
+    customer={id:customerId,phone:fields.phone};
+  }
+  const leadId=crypto.randomUUID();
+  const conversationId=await getAIConversation(env,"website","lead:"+leadId);
+  await env.DB.prepare("UPDATE ai_conversations SET customer_id=?,updated_at=? WHERE id=?")
+    .bind(customer.id,now,conversationId).run();
+  const detailText=[
+    "Тип: "+fields.kind,
+    "Клиент: "+(fields.audience||"не указан"),
+    "Комментарий: "+(fields.details||"—"),
+    "Страница: "+(fields.page||"—")
+  ].join("\n").slice(0,1500);
+  const messageBody=["Новая заявка с сайта", "Имя: "+fields.name, "Телефон: "+fields.phone, "Услуга: "+(fields.service||"не указана"), detailText].join("\n");
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'website','inbound',?,?,?)")
+      .bind(crypto.randomUUID(),conversationId,messageBody,"web-lead:"+leadId,now),
+    env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,customer_name,phone,service,area_m2,address,requested_datetime,details,status,created_at,updated_at) VALUES (?,?,'website',?,?,?,NULL,NULL,NULL,?,'awaiting_details',?,?)")
+      .bind(leadId,conversationId,fields.name,fields.phone,fields.service||null,detailText,now,now)
+  ]);
+  return {leadId,conversationId,customerId:customer.id};
+}
+
 export default {
   async scheduled(controller, env, ctx) { ctx.waitUntil(Promise.allSettled([sendDueReminders(env), sendAnalyticsHourlyReport(env)])); },
   async fetch(request, env) {
@@ -274,11 +697,17 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(origin) });
     const url = new URL(request.url);
     const crmRead = request.method === "GET" && url.pathname.startsWith("/crm/");
+    const aiAdminRead = request.method === "GET" && (url.pathname === "/admin" || url.pathname === "/ai-admin" || url.pathname.startsWith("/ai-admin/"));
     const accountRead = request.method === "GET" && url.pathname === "/account/me";
-    if (request.method !== "POST" && !crmRead && !accountRead) return json({ error: "Method not allowed" }, 405, origin);
+    if (request.method !== "POST" && !crmRead && !accountRead && !aiAdminRead) return json({ error: "Method not allowed" }, 405, origin);
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "Origin not allowed" }, 403, origin);
     let body = {};
     if (request.method === "POST") { try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400, origin); } }
+    if ((url.pathname === "/admin" || url.pathname === "/ai-admin") && request.method === "GET") return new Response(AI_ADMIN_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY" } });
+    if (url.pathname.startsWith("/ai-admin/")) {
+      try { return await handleAIAdmin(request, env, url, origin, body); }
+      catch (error) { console.error("[TrueShine AI admin] failed", { path:url.pathname, message:String(error?.message||"unknown").slice(0,180) }); return json({error:"AI Manager request failed"},500,origin); }
+    }
     if (url.pathname === "/telegram/webhook" && request.method === "POST") {
       try { return await handleTelegramWebhook(request, env, body); }
       catch { return new Response("Temporary error", { status: 500 }); }
@@ -295,13 +724,28 @@ export default {
       }
       if (!env.OPENAI_API_KEY) return json({ error: "AI is not configured" }, 503, origin);
       try {
+        let persistedConversationId = null, aiInput = null, providerMessageId = null;
+        const externalUserId = String(body.externalUserId || "").trim().slice(0,120);
+        const messageId = String(body.messageId || "").replace(/[^a-zA-Z0-9_-]/g,"").slice(0,100);
+        if (externalUserId) {
+          await ensureTelegramAIStorage(env);
+          persistedConversationId = await getAIConversation(env,"website",externalUserId);
+          providerMessageId = messageId ? "web:"+externalUserId+":"+messageId : null;
+          const prior = providerMessageId ? await env.DB.prepare("SELECT id FROM ai_messages WHERE channel='website' AND provider_message_id=?").bind(providerMessageId).first() : null;
+          if (!prior) {
+            await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'website','inbound',?,?,?)")
+              .bind(crypto.randomUUID(),persistedConversationId,message,providerMessageId,new Date().toISOString()).run();
+          }
+          const history = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 16").bind(persistedConversationId).all();
+          aiInput = (history.results || []).reverse().map(item => ({role:item.direction==="inbound"?"user":"assistant",content:item.body}));
+        }
         const response = await fetch("https://api.openai.com/v1/responses", {
           method: "POST",
           headers: { "Authorization": "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
           body: JSON.stringify({
             model: env.OPENAI_MODEL || "gpt-4.1-mini",
             instructions: SYSTEM_PROMPT,
-            input: Array.isArray(body.history) ? body.history.slice(-10).map(item => ({ role: item.role === "assistant" ? "assistant" : "user", content: String(item.content || "").slice(0, 2000) })).concat([{ role: "user", content: message }]) : message,
+            input: aiInput || (Array.isArray(body.history) ? body.history.slice(-10).map(item => ({ role: item.role === "assistant" ? "assistant" : "user", content: String(item.content || "").slice(0, 2000) })).concat([{ role: "user", content: message }]) : message),
             max_output_tokens: 450
           })
         });
@@ -312,7 +756,13 @@ export default {
         if (!answer && Array.isArray(data.output)) {
           for (const item of data.output) for (const part of (item.content || [])) if (part.type === "output_text") answer += part.text || "";
         }
-        return json({ answer: answer || "Не удалось подготовить ответ. Оставьте заявку, и команда TrueShine уточнит детали." }, 200, origin);
+        const finalAnswer = answer || "Не удалось подготовить ответ. Оставьте заявку, и команда TrueShine уточнит детали.";
+        if (persistedConversationId) {
+          await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'website','outbound',?,?,?)")
+            .bind(crypto.randomUUID(),persistedConversationId,finalAnswer,"web:out:"+crypto.randomUUID(),new Date().toISOString()).run();
+          await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(new Date().toISOString(),persistedConversationId).run();
+        }
+        return json({ answer: finalAnswer, conversationId: persistedConversationId }, 200, origin);
       } catch {
         return json({ error: "AI temporarily unavailable" }, 502, origin);
       }
@@ -362,6 +812,10 @@ export default {
       const name = safe(body.name), phone = safe(body.phone), service = safe(body.service), details = safe(body.details);
       const kind = safe(body.kind) || "Заявка";
       if (!name || !phone) return json({ error: "Name and phone are required" }, 400, origin);
+      const leadFields={name,phone,service,details,kind,audience:safe(body.audience),page:safe(body.page)};
+      let crmLead=null;
+      try { crmLead=await persistWebsiteLead(env,leadFields); }
+      catch (error) { console.error("[TrueShine] Website lead CRM persistence failed",{message:String(error?.message||"unknown").slice(0,160)}); }
       const lines = [
         "✨ НОВАЯ ЗАЯВКА TRUE SHINE",
         "Тип: " + kind,
@@ -371,12 +825,14 @@ export default {
         "Услуга: " + service,
         "Комментарий: " + details,
         "Страница: " + safe(body.page),
-        "Время: " + new Date().toISOString()
+        "Время: " + new Date().toISOString(),
+        crmLead ? "CRM ID: " + crmLead.leadId : "CRM: сохранение не подтверждено"
       ];
       try {
         await sendTelegram(env, lines.join("\n"));
-        return json({ ok: true, message: "Lead sent" }, 200, origin);
+        return json({ ok: true, message: "Lead sent", crm: crmLead ? "saved" : "not_saved", leadId: crmLead?.leadId || null }, 200, origin);
       } catch (error) {
+        if (crmLead) return json({ ok: true, message: "Lead saved in CRM; Telegram notification failed", crm: "saved", notification: "failed", leadId: crmLead.leadId }, 200, origin);
         return json({ error: "Telegram delivery is not configured or failed" }, 503, origin);
       }
     }

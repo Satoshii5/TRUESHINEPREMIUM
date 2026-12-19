@@ -1,0 +1,49 @@
+name: Validate existing Telegram bot AI integration
+
+on:
+  push:
+    branches:
+      - ai-manager-existing-bot-integration
+    paths:
+      - "worker.js"
+      - "index.html"
+      - ".github/workflows/validate-ai-manager-existing-bot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: ai-manager-existing-bot-integration
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate Worker JavaScript syntax
+        run: node --check worker.js
+      - name: Validate website inline JavaScript
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const html = fs.readFileSync("index.html", "utf8");
+          const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+          let checked = 0;
+          for (const match of scripts) {
+            if (/application\/ld\+json/i.test(match[1])) continue;
+            if (!match[2].trim()) continue;
+            new Function(match[2]);
+            checked++;
+          }
+          if (!html.includes("getSessionId:()=>sid") || !html.includes("externalUserId:TS_ANALYTICS.getSessionId()")) {
+            throw new Error("Website chat is not connected to persistent CRM conversations");
+          }
+          console.log("Validated " + checked + " inline script(s) and website chat CRM bindings.");
+          NODE
+      - name: Confirm AI is feature-flagged
+        run: grep -q 'TELEGRAM_AI_ENABLED' worker.js

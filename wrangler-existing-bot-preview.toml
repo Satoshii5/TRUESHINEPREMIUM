@@ -1,0 +1,11 @@
+name = "trueshine-ai-manager-staging"
+main = "worker.js"
+compatibility_date = "2026-10-24"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "trueshine-crm-staging"
+database_id = "19c55a4e-b024-47e1-8ec1-81a675583feb"
+
+[vars]
+TELEGRAM_AI_ENABLED = "false"

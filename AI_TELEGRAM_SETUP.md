@@ -1,29 +1,70 @@
-# TrueShine AI + Telegram Worker
+# TrueShine AI Manager — подключение существующей инфраструктуры
 
-Этот Worker нужен для настоящих ответов ИИ и автоматической доставки заявок в Telegram. GitHub Pages обслуживает только статические файлы, поэтому токены нельзя помещать в index.html.
+## Текущая архитектура
 
-## 1. Развернуть Worker
-1. Создайте бесплатный аккаунт Cloudflare и откройте Workers & Pages.
-2. Создайте Worker с именем, например, trueshine-assistant.
-3. Вставьте содержимое файла worker.js в редактор Worker и разверните его.
-4. В Settings → Variables and Secrets добавьте secrets:
-   - OPENAI_API_KEY — API-ключ OpenAI (платное API; подписка ChatGPT его не включает).
-   - TELEGRAM_BOT_TOKEN — токен, полученный от официального @BotFather.
-   - TELEGRAM_CHAT_ID — ID личного чата или группы, куда должны приходить заявки.
-   - OPENAI_MODEL — необязательная обычная переменная, по умолчанию gpt-4.1-mini.
-5. Создайте бота через @BotFather, добавьте его в целевой чат и отправьте ему /start (или добавьте в группу и напишите сообщение), чтобы Telegram разрешил доставку.
-6. Скопируйте URL Worker вида https://trueshine-assistant.<ваш-аккаунт>.workers.dev.
+- Production Worker: `trueshine-telegram-leads`
+- Production D1: `trueshine-crm`, binding `DB`
+- Существующий Telegram-бот: `@TrueShineLide_Bot`
+- Webhook: `/telegram/webhook`
+- Админ-панель: `/admin`
+- Публичный сайт: `https://satoshii5.github.io/TRUESHINEPREMIUM/`
 
-## 2. Подключить API к сайту
-В index.html найдите в начале скрипта:
-`const API_ENDPOINT = "";`
-и замените пустую строку на URL вашего Worker, например:
-`const API_ENDPOINT = "https://trueshine-assistant.example.workers.dev";`
-После этого сохраните index.html в GitHub. Не вставляйте секретные токены в сайт или публичный репозиторий.
+**Новый Telegram-бот не создаётся.** Существующие обработчики `/start`, привязки номера клиента, аналитики и уведомлений должны сохраняться.
 
-## API endpoints
-- POST /chat — отвечает на вопрос с помощью OpenAI API.
-- POST /lead — отправляет структурированную заявку в Telegram.
+## Переменные и секреты production Worker
 
-## Важно
-До добавления секретов и указания URL Worker сайт работает в справочном режиме, а форма открывает Telegram Share с подготовленным текстом. После настройки Worker заявки отправляются ботом в чат автоматически. Проверяйте доставку тестовой заявкой.
+Откройте Cloudflare → Workers & Pages → `trueshine-telegram-leads` → Settings → Variables and Secrets.
+
+Уже обнаружены в production:
+- `TELEGRAM_BOT_TOKEN`
+- `TELEGRAM_WEBHOOK_SECRET`
+- `TELEGRAM_ADMIN_IDS`
+- `TELEGRAM_CHAT_ID`
+- `CRM_ADMIN_TOKEN`
+- `RESEND_API_KEY`
+
+**Нужно добавить секрет `OPENAI_API_KEY`.** При последней проверке production Worker он отсутствовал. Без него AI-ответы в production не заработают. Создайте API key в OpenAI Platform и добавьте его именно как Secret с именем `OPENAI_API_KEY`. Не отправляйте значение ключа в чат, GitHub, сайт или сообщения.
+
+`OPENAI_MODEL` — необязательная переменная; Worker использует `gpt-4.1-mini` по умолчанию.
+
+## Безопасное включение Telegram AI
+
+Переключатель `TELEGRAM_AI_ENABLED` по умолчанию выключен. Пока код не проверен на staging и production secret `OPENAI_API_KEY` не добавлен, оставляйте его выключенным.
+
+После проверки и согласованного запуска установите в production Worker обычную переменную:
+`TELEGRAM_AI_ENABLED=true`
+
+Только после этого обычные текстовые сообщения в личном чате бота будут передаваться AI-консультанту. Команды, callback аналитики и привязка номера остаются отдельными обработчиками.
+
+Не вызывайте `setWebhook` для другого Worker и не меняйте адрес webhook на staging. Production webhook должен оставаться:
+`https://trueshine-telegram-leads.<account-subdomain>.workers.dev/telegram/webhook`
+
+## Админ-панель
+
+Откройте адрес production Worker с путём `/admin`. Введите существующий `CRM_ADMIN_TOKEN`. Токен хранится только в памяти открытой страницы и передаётся API в заголовке Authorization.
+
+Разделы:
+- **Диалоги** — история переписки сайта и Telegram.
+- **Заявки** — заявки, их статусы и решения менеджера.
+- **Клиенты** — данные и статусы клиентов из CRM.
+- **ИИ-директор** — агрегированные показатели, управленческий анализ и внесение расходов.
+
+AI-заявка не равна подтверждённому заказу. Менеджер должен проверить обращение, согласовать цену и время, затем оформить заказ в основной CRM.
+
+## Сайт
+
+Сайт отправляет сообщения в существующий endpoint `POST /chat`. Для сохранения переписки в CRM он передаёт session ID и message ID. Секреты в `index.html` не размещаются.
+
+## Instagram
+
+Instagram не подключён к Worker в этой версии. Для официального API требуется Meta Developer setup и соответствующие разрешения бизнес-аккаунта. Не подменяйте это неофициальным сбором паролей или автоматизацией личного входа.
+
+## Изолированная проверка
+
+Staging Worker:
+- `trueshine-ai-manager-staging`
+- D1: `trueshine-crm-staging`
+- URL: `https://trueshine-ai-manager-staging.manjiros471.workers.dev`
+- `TELEGRAM_AI_ENABLED=false`
+
+Staging использует отдельную базу и не должен получать production bot token. Не выполняйте production deployment до прохождения smoke-тестов и проверки конфигурации.
