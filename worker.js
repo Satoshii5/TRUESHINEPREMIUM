@@ -249,14 +249,29 @@ async function telegramAICreateRequest(env, conversationId, fields) {
   return { id, notified };
 }
 async function handleTelegramAIMessage(env, message, update) {
-  if (!OPENAI_ENABLED || !env.OPENAI_API_KEY) {
-    await sendTelegramChat(env,message.chat.id,"ИИ-консультант TrueShine временно отключён. Чтобы оформить заявку, воспользуйтесь формой на сайте или позвоните нам: +375 33 684-88-44.");
-    return;
-  }
   await ensureTelegramAIStorage(env);
   const chatId = String(message.chat.id), userText = String(message.text || "").trim().slice(0,4000);
   if (!userText) return;
   const eventKey = String(update?.update_id ?? (chatId + ":" + message.message_id));
+  if (!OPENAI_ENABLED || !env.OPENAI_API_KEY) {
+    const existing = await env.DB.prepare("SELECT id,status FROM ai_webhook_events WHERE channel='telegram' AND provider_event_id=? LIMIT 1").bind(eventKey).first();
+    if (existing && existing.status === "processed") return;
+    if (!existing) {
+      await env.DB.prepare("INSERT INTO ai_webhook_events (id,channel,provider_event_id,received_at,status) VALUES (?,'telegram',?,?,'received')")
+        .bind(crypto.randomUUID(),eventKey,new Date().toISOString()).run();
+    }
+    const conversationId = await telegramAIConversation(env,chatId), now = new Date().toISOString();
+    await env.DB.prepare("INSERT OR IGNORE INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'telegram','inbound',?,?,?)")
+      .bind(crypto.randomUUID(),conversationId,userText,"tg:"+chatId+":"+String(message.message_id||eventKey),now).run();
+    const pausedReply = "ИИ-консультант TrueShine временно отключён. Чтобы оформить заявку, воспользуйтесь формой на сайте или позвоните нам: +375 33 684-88-44.";
+    const sent = await sendTelegramChat(env,chatId,pausedReply);
+    await env.DB.prepare("INSERT OR IGNORE INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'telegram','outbound',?,?,?)")
+      .bind(crypto.randomUUID(),conversationId,pausedReply,"tg:"+chatId+":paused:"+String(sent.result?.message_id||eventKey),new Date().toISOString()).run();
+    await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(new Date().toISOString(),conversationId).run();
+    await env.DB.prepare("UPDATE ai_webhook_events SET status='processed',processed_at=? WHERE channel='telegram' AND provider_event_id=?")
+      .bind(new Date().toISOString(),eventKey).run();
+    return;
+  }
   const existing = await env.DB.prepare("SELECT id,status FROM ai_webhook_events WHERE channel='telegram' AND provider_event_id=? LIMIT 1").bind(eventKey).first();
   if (existing && existing.status === "processed") return;
   if (!existing) {
