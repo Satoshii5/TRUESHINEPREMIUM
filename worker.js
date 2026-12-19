@@ -304,7 +304,7 @@ async function handleTelegramAIMessage(env, message, update) {
     const cleanPhone = normalizePhone(fields.phone);
     const missingQuestion = !String(fields.customer_name || "").trim()
       ? "Как к вам обращаться?"
-      : (!/^\\d{7,15}$/.test(cleanPhone)
+      : (!/^\d{7,15}$/.test(cleanPhone)
         ? "Укажите, пожалуйста, действующий номер телефона в международном формате, например +375..."
         : (!String(fields.service || "").trim() ? "Какую услугу TrueShine вы хотите заказать?" : ""));
     if (missingQuestion) {
