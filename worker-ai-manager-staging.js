@@ -1,108 +1,183 @@
 const ALLOWED_ORIGINS = ["https://satoshii5.github.io", "http://localhost:3000"];
-const SYSTEM_PROMPT = `Ты — русскоязычный AI-консультант TrueShine, клининговой компании в Минске.
-Помогай выбрать услугу и отвечай конкретно, дружелюбно, обычно 2–5 предложений.
-Ориентировочные цены: экспресс-уборка 2,75 BYN/м² (минимум 88 BYN); поддерживающая 3,75 BYN/м²; генеральная 5,25 BYN/м² (минимум 125 BYN); после ремонта 6,5 BYN/м² (минимум 250 BYN); генеральная уборка кухни от 200 BYN; химчистка мебели и чистка ковролина — после уточнения объёма.
-Окончательная стоимость подтверждается менеджером после уточнения объекта. Не выдумывай свободные даты, скидки или гарантии.
-Если клиент хочет заказать услугу, собери имя, телефон, тип услуги, площадь, адрес и желаемые дату/время — задавай по одному вопросу. Не утверждай, что заказ оформлен или подтверждён: сообщи, что передашь данные менеджеру после получения необходимых сведений.
-Телефоны TrueShine: +375 33 684-88-44 и +375 25 908-51-27.`;
+const MODEL_DEFAULT = "gpt-4o-mini";
+const SYSTEM_PROMPT = `Ты — русскоязычный AI-консультант TrueShine Premium, клининговой компании в Минске.
+Отвечай дружелюбно, конкретно, обычно 2–5 предложений. Помогай подобрать услугу и собрать заявку.
+Ориентировочные цены: экспресс-уборка 2,75 BYN/м² (минимум 88 BYN); поддерживающая 3,75 BYN/м²; генеральная 5,25 BYN/м² (минимум 125 BYN); после ремонта 6,5 BYN/м² (минимум 250 BYN); генеральная уборка кухни от 200 BYN; химчистка мебели и ковролина — после уточнения объёма.
+Окончательная цена, доступность времени и подтверждение заказа определяются менеджером. Никогда не выдумывай свободные даты, скидки, выполненные действия или подтверждение заказа.
+Для заявки постарайся получить имя, телефон, услугу, площадь, адрес и желаемые дату/время. Задавай вопросы по одному. Когда информации достаточно, используй функцию submit_order_request и сообщи, что заявка передана менеджеру, но заказ ещё не подтверждён.
+Контакты: +375 33 684-88-44, +375 25 908-51-27.`;
 
-function response(data, status, origin) {
-  const allowed = ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0];
-  return new Response(JSON.stringify(data), { status, headers: {
+const json = (data, status = 200, origin = "") => new Response(JSON.stringify(data), {
+  status, headers: {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": allowed,
+    "Access-Control-Allow-Origin": ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Vary": "Origin",
-    "X-Content-Type-Options": "nosniff"
-  }});
-}
+    "Vary": "Origin", "X-Content-Type-Options": "nosniff"
+  }
+});
 const now = () => new Date().toISOString();
-const id = () => crypto.randomUUID();
+const uuid = () => crypto.randomUUID();
+const safe = (v, max = 500) => String(v ?? "").trim().slice(0, max);
 
 async function getConversation(env, channel, externalUserId) {
-  let row = await env.DB.prepare(
-    "SELECT id FROM ai_conversations WHERE channel=? AND external_user_id=? AND status='open' ORDER BY updated_at DESC LIMIT 1"
-  ).bind(channel, externalUserId).first();
-  if (row) return row.id;
-  const conversationId = id();
-  const stamp = now();
-  await env.DB.prepare(
-    "INSERT INTO ai_conversations (id,channel,external_user_id,status,created_at,updated_at) VALUES (?,?,?,'open',?,?)"
-  ).bind(conversationId, channel, externalUserId, stamp, stamp).run();
-  return conversationId;
+  const found = await env.DB.prepare("SELECT id FROM ai_conversations WHERE channel=? AND external_user_id=? AND status='open' ORDER BY updated_at DESC LIMIT 1").bind(channel, externalUserId).first();
+  if (found) return found.id;
+  const id = uuid(), t = now();
+  await env.DB.prepare("INSERT INTO ai_conversations (id,channel,external_user_id,status,created_at,updated_at) VALUES (?,?,?,'open',?,?)").bind(id, channel, externalUserId, t, t).run();
+  return id;
+}
+
+async function notifyAdmin(env, conversationId, requestId, summary) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_ADMIN_CHAT_ID) return { queued: false, reason: "telegram_not_configured" };
+  const id = uuid(), t = now(), key = "order-request:" + requestId;
+  await env.DB.prepare("INSERT OR IGNORE INTO ai_delivery_outbox (id,channel,conversation_id,recipient_id,message_body,idempotency_key,status,attempts,next_attempt_at,created_at,updated_at) VALUES (?,'telegram',?,?,?,?, 'queued',0,?,?,?)")
+    .bind(id, conversationId, env.TELEGRAM_ADMIN_CHAT_ID, summary, key, t, t, t).run();
+  try {
+    const res = await fetch("https://api.telegram.org/bot" + env.TELEGRAM_BOT_TOKEN + "/sendMessage", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: env.TELEGRAM_ADMIN_CHAT_ID, text: summary })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error("telegram_delivery_failed");
+    await env.DB.prepare("UPDATE ai_delivery_outbox SET status='sent',provider_message_id=?,sent_at=?,updated_at=? WHERE id=?")
+      .bind(String(data.result?.message_id || ""), now(), now(), id).run();
+    return { queued: true, sent: true };
+  } catch (e) {
+    await env.DB.prepare("UPDATE ai_delivery_outbox SET status='failed',attempts=attempts+1,last_error_code='telegram_delivery_failed',updated_at=? WHERE id=?").bind(now(), id).run();
+    console.error("[staging] admin notification failed");
+    return { queued: true, sent: false };
+  }
+}
+
+async function createOrderRequest(env, conversationId, channel, fields) {
+  const reqId = uuid(), t = now();
+  const customerName = safe(fields.customer_name, 120) || null;
+  const phone = safe(fields.phone, 40) || null;
+  const service = safe(fields.service, 160) || null;
+  const area = Number(fields.area_m2);
+  const areaM2 = Number.isFinite(area) && area > 0 && area <= 100000 ? area : null;
+  const address = safe(fields.address, 300) || null;
+  const requested = safe(fields.requested_datetime, 120) || null;
+  const details = safe(fields.details, 1500);
+  await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,customer_name,phone,service,area_m2,address,requested_datetime,details,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'awaiting_details',?,?)")
+    .bind(reqId, conversationId, channel, customerName, phone, service, areaM2, address, requested, details, t, t).run();
+  const summary = [
+    "🧹 Новая заявка TrueShine (тестовый контур)",
+    "Имя: " + (customerName || "не указано"),
+    "Телефон: " + (phone || "не указан"),
+    "Услуга: " + (service || "не указана"),
+    "Площадь: " + (areaM2 ? areaM2 + " м²" : "не указана"),
+    "Адрес: " + (address || "не указан"),
+    "Дата/время: " + (requested || "не указаны"),
+    "Детали: " + (details || "—"),
+    "ID: " + reqId,
+    "Статус: ожидает проверки менеджером; заказ не подтверждён."
+  ].join("\n");
+  const delivery = await notifyAdmin(env, conversationId, reqId, summary);
+  return { requestId: reqId, delivery };
 }
 
 async function chat(request, env, origin) {
-  if (!env.DB) return response({ error: "Database binding DB is missing" }, 503, origin);
-  if (!env.OPENAI_API_KEY) return response({ error: "AI service is not configured" }, 503, origin);
-  let body;
-  try { body = await request.json(); } catch { return response({ error: "Invalid JSON" }, 400, origin); }
-  const message = String(body.message || "").trim().slice(0, 4000);
-  const externalUserId = String(body.externalUserId || "").trim().slice(0, 120);
+  if (!env.DB || !env.OPENAI_API_KEY) return json({ error: "Service is not configured" }, 503, origin);
+  let body; try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400, origin); }
+  const message = safe(body.message, 4000), externalUserId = safe(body.externalUserId, 120);
   const channel = body.channel === "website" ? "website" : "";
-  if (!message || !externalUserId || !channel) return response({ error: "message and externalUserId are required; channel must be website" }, 400, origin);
-
-  const conversationId = await getConversation(env, channel, externalUserId);
-  const stamp = now();
-  await env.DB.prepare(
-    "INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?,?,'inbound',?,?)"
-  ).bind(id(), conversationId, channel, message, stamp).run();
-
-  const history = await env.DB.prepare(
-    "SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 16"
-  ).bind(conversationId).all();
-  const messages = (history.results || []).reverse().map(row => ({
-    role: row.direction === "inbound" ? "user" : "assistant",
-    content: row.body
-  }));
-  const aiResponse = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { "Authorization": "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
+  if (!message || !externalUserId || !channel) return json({ error: "message, externalUserId and channel=website are required" }, 400, origin);
+  const conversationId = await getConversation(env, channel, externalUserId), t = now();
+  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?,?,'inbound',?,?)").bind(uuid(), conversationId, channel, message, t).run();
+  const history = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 16").bind(conversationId).all();
+  const messages = (history.results || []).reverse().map(x => ({ role: x.direction === "inbound" ? "user" : "assistant", content: x.body }));
+  const ai = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST", headers: { Authorization: "Bearer " + env.OPENAI_API_KEY, "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: env.OPENAI_MODEL || "gpt-4o-mini",
-      temperature: 0.4,
-      max_tokens: 500,
-      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages]
+      model: env.OPENAI_MODEL || MODEL_DEFAULT, temperature: 0.3, max_tokens: 600,
+      messages: [{ role: "system", content: SYSTEM_PROMPT }, ...messages],
+      tools: [{
+        type: "function", function: {
+          name: "submit_order_request", description: "Создать заявку после того, как клиент явно хочет заказать услугу. Передавай известные данные, неизвестные оставляй пустыми.",
+          parameters: { type: "object", properties: {
+            customer_name: { type: "string" }, phone: { type: "string" }, service: { type: "string" },
+            area_m2: { type: "number" }, address: { type: "string" }, requested_datetime: { type: "string" }, details: { type: "string" }
+          }, required: ["customer_name","phone","service","area_m2","address","requested_datetime","details"], additionalProperties: false }
+        }
+      }],
+      tool_choice: "auto"
     })
   });
-  if (!aiResponse.ok) {
-    console.error("[TrueShine staging] AI provider error", aiResponse.status);
-    return response({ error: "AI response unavailable; please try again" }, 502, origin);
+  if (!ai.ok) { console.error("[staging] OpenAI HTTP", ai.status); return json({ error: "AI response unavailable" }, 502, origin); }
+  const payload = await ai.json(), choice = payload.choices?.[0]?.message;
+  if (!choice) return json({ error: "AI returned an empty response" }, 502, origin);
+  let answer = safe(choice.content, 3000), order = null;
+  const call = (choice.tool_calls || []).find(x => x.function?.name === "submit_order_request");
+  if (call) {
+    let fields = {};
+    try { fields = JSON.parse(call.function.arguments || "{}"); } catch { fields = {}; }
+    order = await createOrderRequest(env, conversationId, channel, fields);
+    if (!answer) answer = "Спасибо! Я записал обращение и передал его менеджеру TrueShine. Менеджер уточнит детали и подтвердит стоимость и время. Пока заказ не считается подтверждённым.";
   }
-  const payload = await aiResponse.json();
-  const answer = String(payload.choices?.[0]?.message?.content || "").trim();
-  if (!answer) return response({ error: "AI returned an empty response" }, 502, origin);
-  await env.DB.prepare(
-    "INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?,?,'outbound',?,?)"
-  ).bind(id(), conversationId, channel, answer, now()).run();
+  if (!answer) answer = "Подскажите, пожалуйста, немного подробнее, чтобы я мог помочь.";
+  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?,?,'outbound',?,?)").bind(uuid(), conversationId, channel, answer, now()).run();
   await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(now(), conversationId).run();
-  return response({ ok: true, conversationId, answer }, 200, origin);
+  return json({ ok: true, conversationId, answer, orderRequest: order ? { id: order.requestId, notificationSent: Boolean(order.delivery.sent) } : null }, 200, origin);
+}
+
+function authorized(request, env) {
+  return Boolean(env.CRM_ADMIN_TOKEN) && request.headers.get("Authorization") === "Bearer " + env.CRM_ADMIN_TOKEN;
+}
+async function admin(request, env, url, origin) {
+  if (!authorized(request, env)) return json({ error: "Unauthorized" }, 401, origin);
+  if (!env.DB) return json({ error: "Database unavailable" }, 503, origin);
+  if (url.pathname === "/admin/summary" && request.method === "GET") {
+    const c = await env.DB.prepare("SELECT COUNT(*) AS total FROM ai_conversations").first();
+    const r = await env.DB.prepare("SELECT status,COUNT(*) AS total FROM ai_order_requests GROUP BY status").all();
+    return json({ ok: true, conversations: Number(c?.total || 0), orderRequests: r.results || [] }, 200, origin);
+  }
+  if (url.pathname === "/admin/requests" && request.method === "GET") {
+    const status = safe(url.searchParams.get("status"), 40);
+    const rows = status
+      ? await env.DB.prepare("SELECT * FROM ai_order_requests WHERE status=? ORDER BY created_at DESC LIMIT 100").bind(status).all()
+      : await env.DB.prepare("SELECT * FROM ai_order_requests ORDER BY created_at DESC LIMIT 100").all();
+    return json({ ok: true, requests: rows.results || [] }, 200, origin);
+  }
+  const match = url.pathname.match(/^\/admin\/requests\/([a-f0-9-]+)\/decision$/i);
+  if (match && request.method === "POST") {
+    let body; try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400, origin); }
+    const decision = safe(body.decision, 20);
+    if (!["approve","reject","request_info"].includes(decision)) return json({ error: "decision must be approve, reject or request_info" }, 400, origin);
+    const req = await env.DB.prepare("SELECT * FROM ai_order_requests WHERE id=?").bind(match[1]).first();
+    if (!req) return json({ error: "Request not found" }, 404, origin);
+    const status = decision === "approve" ? "approved" : decision === "reject" ? "rejected" : "awaiting_details";
+    const actor = safe(body.actor_id || "admin", 120), note = safe(body.admin_note, 1000);
+    const price = body.final_price_minor == null ? null : Number(body.final_price_minor);
+    if (price !== null && (!Number.isInteger(price) || price < 0)) return json({ error: "final_price_minor must be a non-negative integer" }, 400, origin);
+    const t = now();
+    await env.DB.prepare("INSERT INTO ai_order_decisions (id,request_id,decision,actor_id,approved_service,final_price_minor,currency,confirmed_datetime,admin_note,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+      .bind(uuid(), req.id, decision, actor, safe(body.approved_service || req.service,160) || null, price, price === null ? null : "BYN", safe(body.confirmed_datetime || req.requested_datetime,120) || null, note, t).run();
+    await env.DB.prepare("UPDATE ai_order_requests SET status=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?").bind(status, actor, t, t, req.id).run();
+    await env.DB.prepare("INSERT INTO ai_admin_audit (id,actor_id,action,entity_type,entity_id,after_json,created_at) VALUES (?,?,?,?,?,?,?)")
+      .bind(uuid(), actor, "order_request_" + decision, "ai_order_request", req.id, JSON.stringify({ status, note, price }), t).run();
+    return json({ ok: true, requestId: req.id, status }, 200, origin);
+  }
+  return json({ error: "Not found" }, 404, origin);
 }
 
 export default {
   async fetch(request, env) {
-    const origin = request.headers.get("Origin") || "";
-    const url = new URL(request.url);
-    if (request.method === "OPTIONS") return response({}, 204, origin);
-    if (url.pathname === "/health" && request.method === "GET") {
-      return response({ ok: true, service: "trueshine-ai-manager-staging", database: Boolean(env.DB), aiConfigured: Boolean(env.OPENAI_API_KEY) }, 200, origin);
+    const origin = request.headers.get("Origin") || "", url = new URL(request.url);
+    if (request.method === "OPTIONS") return json({}, 204, origin);
+    if (url.pathname === "/health" && request.method === "GET") return json({
+      ok: true, service: "trueshine-ai-manager-staging", database: Boolean(env.DB),
+      aiConfigured: Boolean(env.OPENAI_API_KEY), adminConfigured: Boolean(env.CRM_ADMIN_TOKEN),
+      telegramConfigured: Boolean(env.TELEGRAM_BOT_TOKEN && env.TELEGRAM_ADMIN_CHAT_ID)
+    }, 200, origin);
+    try {
+      if (url.pathname === "/chat" && request.method === "POST") return await chat(request, env, origin);
+      if (url.pathname.startsWith("/admin/")) return await admin(request, env, url, origin);
+      return json({ error: "Not found" }, 404, origin);
+    } catch (e) {
+      console.error("[staging] request failed", String(e?.message || "unknown").slice(0,180));
+      return json({ error: "Internal server error" }, 500, origin);
     }
-    if (url.pathname === "/chat" && request.method === "POST") {
-      try { return await chat(request, env, origin); }
-      catch (error) {
-        console.error("[TrueShine staging] chat failed", String(error?.message || "unknown").slice(0, 200));
-        return response({ error: "Chat request failed" }, 500, origin);
-      }
-    }
-    if (url.pathname === "/admin/summary" && request.method === "GET") {
-      if (!env.CRM_ADMIN_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.CRM_ADMIN_TOKEN) {
-        return response({ error: "Unauthorized" }, 401, origin);
-      }
-      const conversations = await env.DB.prepare("SELECT COUNT(*) AS total FROM ai_conversations").first();
-      const requests = await env.DB.prepare("SELECT status,COUNT(*) AS total FROM ai_order_requests GROUP BY status").all();
-      return response({ ok: true, conversations: Number(conversations?.total || 0), orderRequests: requests.results || [] }, 200, origin);
-    }
-    return response({ error: "Not found" }, 404, origin);
   }
 };
