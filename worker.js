@@ -249,8 +249,8 @@ async function telegramAICreateRequest(env, conversationId, fields) {
   return { id, notified };
 }
 async function handleTelegramAIMessage(env, message, update) {
-  if (!env.OPENAI_API_KEY) {
-    await sendTelegramChat(env,message.chat.id,"Сейчас AI-консультант временно недоступен. Оставьте номер телефона или позвоните нам: +375 33 684-88-44.");
+  if (!OPENAI_ENABLED || !env.OPENAI_API_KEY) {
+    await sendTelegramChat(env,message.chat.id,"ИИ-консультант TrueShine временно отключён. Чтобы оформить заявку, воспользуйтесь формой на сайте или позвоните нам: +375 33 684-88-44.");
     return;
   }
   await ensureTelegramAIStorage(env);
