@@ -1,4 +1,6 @@
 const ALLOWED_ORIGINS = ["https://satoshii5.github.io", "https://trueshinee.github.io"];
+// OpenAI API is intentionally paused until billing is available. CRM, orders, Telegram notifications and analytics remain enabled.
+const OPENAI_ENABLED = false;
 // Security controls: strict origin allowlist, hashed-IP API rate limits, expiring sessions, token-gated CRM routes, and transactional loyalty redemption.
 const SYSTEM_PROMPT = [
   "Ты — вежливый русскоязычный AI-консультант клининговой компании TrueShine в Минске, Беларусь.",
@@ -579,7 +581,7 @@ async function handleAIAdmin(request, env, url, origin, body = {}) {
     return json({ok:true,metrics},200,origin);
   }
   if (url.pathname === "/ai-admin/director/analyze" && request.method === "POST") {
-    if (!env.OPENAI_API_KEY) return json({error:"AI provider is not configured"},503,origin);
+    if (!OPENAI_ENABLED || !env.OPENAI_API_KEY) return json({error:"ИИ-анализ временно отключён; CRM и аналитические данные доступны."},503,origin);
     const metrics=await getAIDirectorMetrics(env);
     const response=await fetch("https://api.openai.com/v1/responses",{
       method:"POST",
@@ -726,7 +728,7 @@ export default {
         console.error("[TrueShine] Chat rate-limit check failed", { message: String(error?.message || "unknown").slice(0, 200) });
         return json({ error: "Чат временно недоступен. Попробуйте позже." }, 503, origin);
       }
-      if (!env.OPENAI_API_KEY) return json({ error: "AI is not configured" }, 503, origin);
+      if (!OPENAI_ENABLED || !env.OPENAI_API_KEY) return json({ error: "ИИ-консультант временно отключён. Для оформления заявки воспользуйтесь формой на сайте или позвоните +375 33 684-88-44." }, 503, origin);
       try {
         let persistedConversationId = null, aiInput = null, providerMessageId = null;
         const externalUserId = String(body.externalUserId || "").trim().slice(0,120);
