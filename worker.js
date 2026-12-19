@@ -314,6 +314,25 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
     await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(now,id).run();
     return { answer:"", conversationId:id, humanHandoff:true };
   }
+  // Safe default: AI may classify and store inbound requests, but never sends
+  // customer-facing replies until an administrator explicitly enables the setting.
+  let autoReplyEnabled = false;
+  try {
+    const setting = await env.DB.prepare("SELECT setting_value FROM ai_manager_settings WHERE setting_key='auto_reply_enabled'").first();
+    autoReplyEnabled = setting?.setting_value === "1";
+  } catch { autoReplyEnabled = false; }
+  const orderIntent = /(заказать|оформить|записать|запишите|нужна уборка|хочу уборку|вызвать клининг|забронировать)/i.test(text);
+  const pending = await env.DB.prepare("SELECT id FROM ai_order_requests WHERE conversation_id=? AND status IN ('awaiting_details','pending_approval') ORDER BY created_at DESC LIMIT 1").bind(id).first();
+  if (pending) {
+    await env.DB.prepare("UPDATE ai_order_requests SET details=substr(details || char(10) || ?,1,4000),updated_at=? WHERE id=?").bind(text,now,pending.id).run();
+  } else if (orderIntent) {
+    const requestId = crypto.randomUUID();
+    await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,details,status,created_at,updated_at) VALUES (?,?,?,?,'awaiting_details',?,?)").bind(requestId,id,safeChannel,text,now,now).run();
+  }
+  if (!autoReplyEnabled) {
+    await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(now,id).run();
+    return { answer:"", conversationId:id, automaticRepliesDisabled:true, orderDraftCreated:!!orderIntent };
+  }
   if (!env.OPENAI_API_KEY) throw new Error("AI manager OpenAI dependency is unavailable");
   const historyRows = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 12").bind(id).all();
   const history = (historyRows.results || []).reverse().map(row => ({ role: row.direction === "outbound" ? "assistant" : "user", content: row.body }));
@@ -335,14 +354,6 @@ async function runAiManager(env, { channel, externalUserId, message, conversatio
   const sentAt = new Date().toISOString();
   await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,created_at) VALUES (?,?,?,'outbound',?,?)").bind(crypto.randomUUID(),id,safeChannel,answer,sentAt).run();
   await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(sentAt,id).run();
-  const orderIntent = /(заказать|оформить|записать|запишите|нужна уборка|хочу уборку|вызвать клининг|забронировать)/i.test(text);
-  const pending = await env.DB.prepare("SELECT id FROM ai_order_requests WHERE conversation_id=? AND status IN ('awaiting_details','pending_approval') ORDER BY created_at DESC LIMIT 1").bind(id).first();
-  if (pending) {
-    await env.DB.prepare("UPDATE ai_order_requests SET details=substr(details || char(10) || ?,1,4000),updated_at=? WHERE id=?").bind(text,sentAt,pending.id).run();
-  } else if (orderIntent) {
-    const requestId = crypto.randomUUID();
-    await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,details,status,created_at,updated_at) VALUES (?,?,?,?,'awaiting_details',?,?)").bind(requestId,id,safeChannel,text,sentAt,sentAt).run();
-  }
   return { answer, conversationId: id };
 }
 
@@ -799,6 +810,27 @@ export default {
       // Read-only AI inbox API. All routes remain behind the existing CRM_ADMIN_TOKEN guard.
       if (url.pathname.startsWith("/crm/ai/")) {
         await ensureAiManagerTables(env);
+        if (url.pathname === "/crm/ai/settings" && request.method === "GET") {
+          let rows=[];
+          try { const result=await env.DB.prepare("SELECT setting_key,setting_value,updated_at,updated_by FROM ai_manager_settings ORDER BY setting_key").all(); rows=result.results||[]; } catch {}
+          const values=Object.fromEntries(rows.map(x=>[x.setting_key,x.setting_value]));
+          return json({settings:{auto_reply_enabled:values.auto_reply_enabled==="1",order_auto_confirmation_enabled:values.order_auto_confirmation_enabled==="1"},updated:rows},200,origin);
+        }
+        if (url.pathname === "/crm/ai/director" && request.method === "GET") {
+          const since=new Date(Date.now()-30*86400000).toISOString();
+          const sales=await env.DB.prepare("SELECT COUNT(*) AS orders,COALESCE(SUM(CASE WHEN status IN ('paid','completed','confirmed') THEN amount_minor ELSE 0 END),0) AS booked_minor,COALESCE(SUM(CASE WHEN status='paid' THEN amount_minor ELSE 0 END),0) AS paid_minor FROM orders WHERE created_at>=?").bind(since).first();
+          const pipeline=await env.DB.prepare("SELECT status,COUNT(*) AS total FROM orders WHERE created_at>=? GROUP BY status").bind(since).all();
+          const leads=await env.DB.prepare("SELECT channel,COUNT(*) AS total FROM ai_conversations WHERE created_at>=? GROUP BY channel").bind(since).all();
+          const requests=await env.DB.prepare("SELECT status,COUNT(*) AS total FROM ai_order_requests WHERE created_at>=? GROUP BY status").bind(since).all();
+          let expensesAvailable=false;
+          try { const check=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('expenses','business_expenses') LIMIT 1").first(); expensesAvailable=!!check; } catch {}
+          return json({periodDays:30,sales:{orders:Number(sales?.orders||0),bookedByn:Number(sales?.booked_minor||0)/100,paidByn:Number(sales?.paid_minor||0)/100,pipeline:pipeline.results||[]},leads:leads.results||[],requests:requests.results||[],expensesAvailable,agents:[{id:"director",name:"ИИ-директор",status:"active_read_only"},{id:"sales",name:"ИИ-продавец",status:"inbox_ready_auto_reply_controlled"},{id:"marketing",name:"ИИ-маркетолог",status:"metrics_ready_campaign_drafts_manual"},{id:"analyst",name:"ИИ-аналитик",status:expensesAvailable?"sales_and_expenses_schema_detected":"sales_ready_expenses_not_connected"},{id:"developer",name:"ИИ-разработчик",status:"github_ci_and_pr_workflow"}]},200,origin);
+        }
+        if (url.pathname === "/crm/ai/audit" && request.method === "GET") {
+          const limit=Math.max(1,Math.min(100,Number(url.searchParams.get("limit")||30)||30));
+          try { const rows=await env.DB.prepare("SELECT id,actor_id,action,entity_type,entity_id,before_json,after_json,created_at FROM ai_admin_audit ORDER BY created_at DESC LIMIT ?").bind(limit).all(); return json({events:rows.results||[]},200,origin); }
+          catch { return json({events:[],migrationRequired:true},200,origin); }
+        }
         if (url.pathname === "/crm/ai/overview" && request.method === "GET") {
           const conversations = await env.DB.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN status='open' THEN 1 ELSE 0 END) AS open_count, SUM(CASE WHEN status='human_handoff' THEN 1 ELSE 0 END) AS handoff_count FROM ai_conversations").first();
           const orders = await env.DB.prepare("SELECT COUNT(*) AS total, SUM(CASE WHEN status='awaiting_details' THEN 1 ELSE 0 END) AS awaiting_details, SUM(CASE WHEN status='pending_approval' THEN 1 ELSE 0 END) AS pending_approval FROM ai_order_requests").first();
