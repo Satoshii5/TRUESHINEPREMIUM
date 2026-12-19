@@ -538,15 +538,17 @@ async function ensureAIAdminTables(env) {
 }
 async function getAIDirectorMetrics(env) {
   const since = new Date(Date.now()-30*86400000).toISOString();
+  const sinceDate = since.slice(0,10);
   const monthStart = new Date().toISOString().slice(0,7)+"-01";
-  const [sales,orders,customers,leads,expenses] = await Promise.all([
+  const [sales,orders,customers,leads,expenses,expenses30] = await Promise.all([
     env.DB.prepare("SELECT COUNT(*) AS count,COALESCE(SUM(amount_minor),0) AS revenue FROM orders WHERE status='paid' AND paid_at>=?").bind(since).first(),
     env.DB.prepare("SELECT status,COUNT(*) AS count FROM orders GROUP BY status").all(),
     env.DB.prepare("SELECT COUNT(*) AS total,SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS new_count FROM customers WHERE client_status<>'Удалён'").bind(since).first(),
     env.DB.prepare("SELECT status,COUNT(*) AS count FROM ai_order_requests WHERE created_at>=? GROUP BY status").bind(since).all(),
-    env.DB.prepare("SELECT COALESCE(SUM(amount_minor),0) AS total FROM ai_business_expenses WHERE occurred_on>=?").bind(monthStart).first()
+    env.DB.prepare("SELECT COALESCE(SUM(amount_minor),0) AS total FROM ai_business_expenses WHERE occurred_on>=?").bind(monthStart).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(amount_minor),0) AS total FROM ai_business_expenses WHERE occurred_on>=?").bind(sinceDate).first()
   ]);
-  const paidRevenue = Number(sales?.revenue||0), expenseTotal = Number(expenses?.total||0);
+  const paidRevenue = Number(sales?.revenue||0), expenseTotal = Number(expenses?.total||0), expense30 = Number(expenses30?.total||0);
   return {
     period_days:30,
     paid_orders_30d:Number(sales?.count||0),
@@ -557,7 +559,8 @@ async function getAIDirectorMetrics(env) {
     orders_by_status:orders.results||[],
     ai_requests_30d:leads.results||[],
     expenses_current_month_minor:expenseTotal,
-    simple_remainder_minor:paidRevenue-expenseTotal,
+    expenses_30d_minor:expense30,
+    simple_remainder_minor:paidRevenue-expense30,
     currency:"BYN"
   };
 }
