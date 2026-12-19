@@ -181,6 +181,8 @@ async function ensureTelegramAIStorage(env) {
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_messages (id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES ai_conversations(id),channel TEXT NOT NULL,direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),body TEXT NOT NULL,provider_message_id TEXT,created_at TEXT NOT NULL,UNIQUE(channel,provider_message_id))").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_order_requests (id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES ai_conversations(id),channel TEXT NOT NULL,customer_name TEXT,phone TEXT,service TEXT,area_m2 REAL,address TEXT,requested_datetime TEXT,details TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'awaiting_details',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,reviewed_by TEXT,reviewed_at TEXT)").run();
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_webhook_events (id TEXT PRIMARY KEY,channel TEXT NOT NULL,provider_event_id TEXT NOT NULL,received_at TEXT NOT NULL,processed_at TEXT,status TEXT NOT NULL DEFAULT 'received',error_code TEXT)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_order_decisions (id TEXT PRIMARY KEY,request_id TEXT NOT NULL,decision TEXT NOT NULL,actor_id TEXT NOT NULL,approved_service TEXT,final_price_minor INTEGER,currency TEXT,confirmed_datetime TEXT,admin_note TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_admin_audit (id TEXT PRIMARY KEY,actor_id TEXT NOT NULL,action TEXT NOT NULL,entity_type TEXT NOT NULL,entity_id TEXT NOT NULL,before_json TEXT,after_json TEXT,created_at TEXT NOT NULL)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_order_requests_status ON ai_order_requests(status)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation ON ai_messages(conversation_id)").run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_conversations_customer ON ai_conversations(customer_id)").run();
@@ -427,6 +429,85 @@ async function sendAnalyticsHourlyReport(env) {
   await sendTelegram(env,message);
   await env.DB.prepare("INSERT OR IGNORE INTO analytics_reports (report_hour,sent_at) VALUES (?,?)").bind(hourKey,new Date().toISOString()).run();
 }
+
+const AI_ADMIN_HTML = `<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TrueShine AI Manager</title>
+<style>
+:root{color-scheme:dark;font-family:Inter,system-ui,-apple-system,sans-serif;background:#101914;color:#f2eee4}*{box-sizing:border-box}body{margin:0;padding:20px;max-width:1180px;margin:auto}.brand{color:#d7c49a;letter-spacing:.18em;font-size:12px}h1{font-size:26px;margin:8px 0 18px}.card{background:#19251e;border:1px solid #34463a;border-radius:16px;padding:18px;margin:14px 0}input,button,select{font:inherit;border-radius:10px;padding:11px;border:1px solid #526356;background:#101914;color:#f2eee4}input{width:100%;margin:8px 0}button{cursor:pointer;background:#cdbb91;color:#172019;border:0;font-weight:700}.secondary{background:#34463a;color:white}.danger{background:#874e48;color:white}.tabs,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.tabs button{flex:1;min-width:110px}.muted{color:#b6c0b5;font-size:13px}.item{border-top:1px solid #34463a;padding:14px 0}.item h3{margin:0 0 7px;font-size:16px}.pill{display:inline-block;border:1px solid #60715f;padding:3px 8px;border-radius:99px;font-size:12px;color:#d7c49a}.hidden{display:none}.error{color:#ffaaa0}.ok{color:#b9d6a8}.detail{white-space:pre-wrap;overflow-wrap:anywhere;background:#101914;padding:12px;border-radius:10px;margin:8px 0}.row>*{flex:1}@media(max-width:600px){body{padding:12px}.row{display:block}.row>*{width:100%;margin:4px 0}}
+</style></head><body><div class="brand">TRUESHINE PREMIUM · MINSK</div><h1>AI Manager — рабочая панель</h1>
+<section class="card" id="login"><b>Защищённый вход</b><p class="muted">Введите CRM_ADMIN_TOKEN из секретов Cloudflare. Токен остаётся только в памяти этой страницы.</p><input id="token" type="password" autocomplete="off" placeholder="Токен администратора"><button id="connect">Войти</button><p id="loginmsg" class="muted"></p></section>
+<section id="app" class="hidden"><div class="row"><div class="card"><div class="muted">Диалогов</div><h2 id="conversationCount">—</h2></div><div class="card"><div class="muted">AI-заявок</div><h2 id="requestCount">—</h2></div><div class="card"><div class="muted">Клиентов CRM</div><h2 id="customerCount">—</h2></div></div>
+<div class="tabs"><button data-tab="conversations" class="secondary">Диалоги</button><button data-tab="requests" class="secondary">Заявки</button><button data-tab="customers" class="secondary">Клиенты</button></div>
+<div class="card"><div class="row"><h2 id="heading">Диалоги</h2><select id="filter"><option value="">Все статусы</option><option value="awaiting_details">Ожидают уточнения</option><option value="approved">Одобрены</option><option value="rejected">Отклонены</option></select><button id="refresh" class="secondary">Обновить</button></div><div id="content" class="muted">Загрузка…</div></div>
+<div id="messagesModal" class="card hidden"><div class="row"><h2>История диалога</h2><button id="closeMessages" class="secondary">Закрыть</button></div><div id="messages"></div></div>
+</section>
+<script>
+let token="",tab="conversations";const $=id=>document.getElementById(id);
+async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json",...(opts.headers||{})}});let d={};try{d=await r.json()}catch{}if(!r.ok)throw Error(d.error||"Ошибка запроса");return d}
+function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n}
+function showError(e){$("content").textContent=e.message;$("content").className="error"}
+async function refresh(){try{const s=await api("/ai-admin/summary");$("conversationCount").textContent=s.conversations;$("requestCount").textContent=s.requests;$("customerCount").textContent=s.customers;await loadTab()}catch(e){showError(e)}}
+async function loadTab(){try{$("heading").textContent=tab==="conversations"?"Диалоги клиентов":tab==="requests"?"Заявки клиентов":"Клиенты и статусы";$("filter").classList.toggle("hidden",tab!=="requests");const path=tab==="conversations"?"/ai-admin/conversations":tab==="requests"?"/ai-admin/requests"+($("filter").value?"?status="+encodeURIComponent($("filter").value):""):"/ai-admin/customers";const d=await api(path);const list=tab==="conversations"?d.conversations:tab==="requests"?d.requests:d.customers;$("content").replaceChildren();if(!list.length){$("content").textContent="Записей пока нет.";return}for(const q of list){const card=el("article","item"),title=el("h3","",tab==="conversations"?(q.customer_name||"Диалог")+" · "+q.channel:tab==="requests"?(q.customer_name||"Клиент без имени")+" · "+(q.service||"Услуга не указана"):(q.name||"Клиент")+" · "+(q.phone||""));const meta=el("p","muted",tab==="conversations"?["Последнее сообщение: "+(q.last_message||"—"),"Обновлён: "+q.updated_at,"Сообщений: "+q.message_count,"Статус: "+q.status].join(" | "):tab==="requests"?["Телефон: "+(q.phone||"—"),"Площадь: "+(q.area_m2?q.area_m2+" м²":"—"),"Адрес: "+(q.address||"—"),"Когда: "+(q.requested_datetime||"—"),"Канал: "+q.channel,"Статус: "+q.status,"Детали: "+(q.details||"—")].join(" | "):["Телефон: "+q.phone,"Email: "+(q.email||"—"),"Статус клиента: "+(q.client_status||"Новый"),"Оплаченных заказов: "+q.paid_orders,"Telegram привязан: "+(q.telegram_chat_id?"да":"нет")].join(" | "));card.append(title,meta);if(tab==="conversations"){const b=el("button","secondary","Открыть переписку");b.onclick=()=>loadMessages(q.id);card.append(b)}if(tab==="requests"){const actions=el("div","row");for(const [label,decision,cls] of [["Принять в работу","approve",""],["Отклонить","reject","danger"],["Запросить данные","request_info","secondary"]]){const b=el("button",cls,label);b.onclick=async()=>{try{await api("/ai-admin/requests/"+q.id+"/decision",{method:"POST",body:JSON.stringify({decision,actor_id:"admin"})});await refresh()}catch(e){alert(e.message)}};actions.append(b)}card.append(actions)}$("content").append(card)}}catch(e){showError(e)}}
+async function loadMessages(id){try{const d=await api("/ai-admin/conversations/"+id+"/messages");$("messages").replaceChildren();for(const m of d.messages){const block=el("div","detail",(m.direction==="inbound"?"Клиент":"TrueShine")+" · "+m.created_at+"\n"+m.body);$("messages").append(block)}$("messagesModal").classList.remove("hidden")}catch(e){alert(e.message)}}
+$("connect").onclick=async()=>{token=$("token").value.trim();try{await api("/ai-admin/summary");$("login").classList.add("hidden");$("app").classList.remove("hidden");await refresh()}catch(e){token="";$("loginmsg").textContent=e.message;$("loginmsg").className="error"}};
+document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{tab=b.dataset.tab;loadTab()});$("refresh").onclick=refresh;$("filter").onchange=loadTab;$("closeMessages").onclick=()=>$("messagesModal").classList.add("hidden");
+</script></body></html>`;
+async function ensureAIAdminTables(env) {
+  await ensureTelegramAIStorage(env);
+}
+async function handleAIAdmin(request, env, url, origin) {
+  if (!env.CRM_ADMIN_TOKEN || request.headers.get("Authorization") !== "Bearer " + env.CRM_ADMIN_TOKEN) return json({error:"Unauthorized"},401,origin);
+  if (!env.DB) return json({error:"Database unavailable"},503,origin);
+  await ensureAIAdminTables(env);
+  if (url.pathname === "/ai-admin/summary" && request.method === "GET") {
+    const [c,r,u] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n FROM ai_conversations").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM ai_order_requests").first(),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM customers WHERE client_status<>'Удалён'").first()
+    ]);
+    return json({ok:true,conversations:Number(c?.n||0),requests:Number(r?.n||0),customers:Number(u?.n||0)},200,origin);
+  }
+  if (url.pathname === "/ai-admin/conversations" && request.method === "GET") {
+    const rows = await env.DB.prepare("SELECT c.id,c.channel,c.external_user_id,c.customer_id,c.status,c.created_at,c.updated_at,(SELECT body FROM ai_messages m WHERE m.conversation_id=c.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,(SELECT COUNT(*) FROM ai_messages m WHERE m.conversation_id=c.id) AS message_count,(SELECT customer_name FROM ai_order_requests q WHERE q.conversation_id=c.id ORDER BY q.created_at DESC LIMIT 1) AS customer_name FROM ai_conversations c ORDER BY c.updated_at DESC LIMIT 100").all();
+    return json({ok:true,conversations:rows.results||[]},200,origin);
+  }
+  const msgMatch=url.pathname.match(/^/ai-admin/conversations/([a-f0-9-]+)/messages$/i);
+  if (msgMatch && request.method==="GET") {
+    const rows=await env.DB.prepare("SELECT direction,body,created_at FROM ai_messages WHERE conversation_id=? ORDER BY created_at ASC LIMIT 200").bind(msgMatch[1]).all();
+    return json({ok:true,messages:rows.results||[]},200,origin);
+  }
+  if (url.pathname === "/ai-admin/requests" && request.method === "GET") {
+    const status=String(url.searchParams.get("status")||"").slice(0,40);
+    const rows=status
+      ? await env.DB.prepare("SELECT * FROM ai_order_requests WHERE status=? ORDER BY created_at DESC LIMIT 100").bind(status).all()
+      : await env.DB.prepare("SELECT * FROM ai_order_requests ORDER BY created_at DESC LIMIT 100").all();
+    return json({ok:true,requests:rows.results||[]},200,origin);
+  }
+  const decisionMatch=url.pathname.match(/^/ai-admin/requests/([a-f0-9-]+)/decision$/i);
+  if (decisionMatch && request.method==="POST") {
+    let body={};try{body=await request.json()}catch{return json({error:"Invalid JSON"},400,origin)}
+    const decision=String(body.decision||"");
+    if(!["approve","reject","request_info"].includes(decision))return json({error:"Invalid decision"},400,origin);
+    const req=await env.DB.prepare("SELECT * FROM ai_order_requests WHERE id=?").bind(decisionMatch[1]).first();
+    if(!req)return json({error:"Request not found"},404,origin);
+    const status=decision==="approve"?"approved":decision==="reject"?"rejected":"awaiting_details";
+    const actor=String(body.actor_id||"admin").slice(0,120),note=String(body.admin_note||"").slice(0,1000),t=new Date().toISOString();
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO ai_order_decisions (id,request_id,decision,actor_id,approved_service,final_price_minor,currency,confirmed_datetime,admin_note,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),req.id,decision,actor,req.service,null,null,req.requested_datetime,note,t),
+      env.DB.prepare("UPDATE ai_order_requests SET status=?,reviewed_by=?,reviewed_at=?,updated_at=? WHERE id=?").bind(status,actor,t,t,req.id),
+      env.DB.prepare("INSERT INTO ai_admin_audit (id,actor_id,action,entity_type,entity_id,after_json,created_at) VALUES (?,?,?,?,?,?,?)")
+        .bind(crypto.randomUUID(),actor,"ai_request_"+decision,"ai_order_request",req.id,JSON.stringify({status,note}),t)
+    ]);
+    return json({ok:true,requestId:req.id,status},200,origin);
+  }
+  if (url.pathname === "/ai-admin/customers" && request.method === "GET") {
+    const rows=await env.DB.prepare("SELECT id,name,phone,email,telegram_chat_id,client_status,paid_orders,created_at,updated_at FROM customers WHERE client_status<>'Удалён' ORDER BY updated_at DESC LIMIT 200").all();
+    return json({ok:true,customers:rows.results||[]},200,origin);
+  }
+  return json({error:"Not found"},404,origin);
+}
+
 export default {
   async scheduled(controller, env, ctx) { ctx.waitUntil(Promise.allSettled([sendDueReminders(env), sendAnalyticsHourlyReport(env)])); },
   async fetch(request, env) {
@@ -434,8 +515,9 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(origin) });
     const url = new URL(request.url);
     const crmRead = request.method === "GET" && url.pathname.startsWith("/crm/");
+    const aiAdminRead = request.method === "GET" && (url.pathname === "/ai-admin" || url.pathname.startsWith("/ai-admin/"));
     const accountRead = request.method === "GET" && url.pathname === "/account/me";
-    if (request.method !== "POST" && !crmRead && !accountRead) return json({ error: "Method not allowed" }, 405, origin);
+    if (request.method !== "POST" && !crmRead && !accountRead && !aiAdminRead) return json({ error: "Method not allowed" }, 405, origin);
     if (origin && !ALLOWED_ORIGINS.includes(origin)) return json({ error: "Origin not allowed" }, 403, origin);
     let body = {};
     if (request.method === "POST") { try { body = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400, origin); } }
