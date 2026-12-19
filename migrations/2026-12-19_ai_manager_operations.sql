@@ -10,3 +10,7 @@ CREATE TABLE IF NOT EXISTS ai_order_decisions (id TEXT PRIMARY KEY, request_id T
 CREATE INDEX IF NOT EXISTS idx_ai_order_decisions_request ON ai_order_decisions(request_id, created_at);
 CREATE TABLE IF NOT EXISTS ai_manager_settings (setting_key TEXT PRIMARY KEY, setting_value TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);
 INSERT OR IGNORE INTO ai_manager_settings (setting_key, setting_value, updated_at, updated_by) VALUES ('auto_reply_enabled', '0', '1970-01-01T00:00:00.000Z', 'system-default'), ('order_auto_confirmation_enabled', '0', '1970-01-01T00:00:00.000Z', 'system-default');
+
+-- Owner-entered expense ledger used for management reporting; no historical amounts are fabricated.
+CREATE TABLE IF NOT EXISTS ai_business_expenses (id TEXT PRIMARY KEY, category TEXT NOT NULL, amount_minor INTEGER NOT NULL CHECK(amount_minor >= 0), currency TEXT NOT NULL DEFAULT 'BYN' CHECK(currency='BYN'), occurred_on TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', source_reference TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_ai_business_expenses_date ON ai_business_expenses(occurred_on);
