@@ -160,9 +160,169 @@ async function handleTelegramWebhook(request, env, update) {
     await sendTelegramChat(env, chatId, "Готово! Telegram привязан к вашему профилю TrueShine. Теперь сюда могут приходить подтверждения заказов, напоминания и уведомления об оплате.", { remove_keyboard: true });
     return new Response("ok", { status: 200 });
   }
+  if (text && !text.startsWith("/")) {
+    if (String(env.TELEGRAM_AI_ENABLED || "").toLowerCase() !== "true") {
+      await sendTelegramChat(env, chatId, "Спасибо за сообщение! Наш менеджер TrueShine скоро ответит. Для привязки аккаунта отправьте /start.");
+      return new Response("ok", { status: 200 });
+    }
+    try { await handleTelegramAIMessage(env, message, update); }
+    catch (error) {
+      console.error("[TrueShine AI] Telegram handler failed", { message: String(error?.message || "unknown").slice(0, 180) });
+      try { await sendTelegramChat(env, chatId, "Извините, произошла временная ошибка. Попробуйте ещё раз или позвоните нам: +375 33 684-88-44."); } catch {}
+    }
+    return new Response("ok", { status: 200 });
+  }
   await sendTelegramChat(env, chatId, "Чтобы привязать аккаунт TrueShine, отправьте /start и нажмите «Поделиться моим номером».");
   return new Response("ok", { status: 200 });
 }
+
+async function ensureTelegramAIStorage(env) {
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_conversations (id TEXT PRIMARY KEY,channel TEXT NOT NULL,external_user_id TEXT NOT NULL,customer_id TEXT,status TEXT NOT NULL DEFAULT 'open',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(channel,external_user_id,id))").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_messages (id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES ai_conversations(id),channel TEXT NOT NULL,direction TEXT NOT NULL CHECK(direction IN ('inbound','outbound')),body TEXT NOT NULL,provider_message_id TEXT,created_at TEXT NOT NULL,UNIQUE(channel,provider_message_id))").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_order_requests (id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES ai_conversations(id),channel TEXT NOT NULL,customer_name TEXT,phone TEXT,service TEXT,area_m2 REAL,address TEXT,requested_datetime TEXT,details TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'awaiting_details',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,reviewed_by TEXT,reviewed_at TEXT)").run();
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS ai_webhook_events (id TEXT PRIMARY KEY,channel TEXT NOT NULL,provider_event_id TEXT NOT NULL,received_at TEXT NOT NULL,processed_at TEXT,status TEXT NOT NULL DEFAULT 'received',error_code TEXT)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_order_requests_status ON ai_order_requests(status)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_messages_conversation ON ai_messages(conversation_id)").run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_ai_conversations_customer ON ai_conversations(customer_id)").run();
+}
+async function telegramAIConversation(env, chatId) {
+  const found = await env.DB.prepare("SELECT id FROM ai_conversations WHERE channel='telegram' AND external_user_id=? AND status='open' ORDER BY updated_at DESC LIMIT 1").bind(String(chatId)).first();
+  if (found) return found.id;
+  const id = crypto.randomUUID(), t = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO ai_conversations (id,channel,external_user_id,status,created_at,updated_at) VALUES (?,'telegram',?,'open',?,?)").bind(id,String(chatId),t,t).run();
+  return id;
+}
+async function telegramAINotifyAdmins(env, summary) {
+  if (!env.TELEGRAM_BOT_TOKEN) return false;
+  const ids = String(env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(x => /^\d+$/.test(x));
+  const recipients = ids.length ? [...new Set(ids)] : (env.TELEGRAM_CHAT_ID ? [String(env.TELEGRAM_CHAT_ID)] : []);
+  if (!recipients.length) return false;
+  let delivered = false;
+  for (const id of recipients) {
+    try { await sendTelegramChat(env,id,summary); delivered = true; }
+    catch (error) { console.error("[TrueShine AI] Admin notification failed", { recipientConfigured: true }); }
+  }
+  return delivered;
+}
+async function telegramAICreateRequest(env, conversationId, fields) {
+  const cleanField = (v,max=500) => String(v ?? "").replace(/[\u0000-\u001f\u007f]/g," ").trim().slice(0,max);
+  const name = cleanField(fields.customer_name,120) || null;
+  const phone = cleanField(fields.phone,40) || null;
+  const service = cleanField(fields.service,160) || null;
+  const areaValue = Number(fields.area_m2);
+  const area = Number.isFinite(areaValue) && areaValue > 0 && areaValue <= 100000 ? areaValue : null;
+  const address = cleanField(fields.address,300) || null;
+  const requested = cleanField(fields.requested_datetime,120) || null;
+  const details = cleanField(fields.details,1500);
+  const id = crypto.randomUUID(), t = new Date().toISOString();
+  let customerId = null;
+  if (phone) {
+    const normalized = normalizePhone(phone);
+    const rows = await env.DB.prepare("SELECT id,phone FROM customers WHERE phone IS NOT NULL LIMIT 5000").all();
+    const match = (rows.results || []).find(x => normalizePhone(x.phone) === normalized);
+    if (match) customerId = match.id;
+  }
+  if (customerId) await env.DB.prepare("UPDATE ai_conversations SET customer_id=?,updated_at=? WHERE id=? AND customer_id IS NULL").bind(customerId,t,conversationId).run();
+  await env.DB.prepare("INSERT INTO ai_order_requests (id,conversation_id,channel,customer_name,phone,service,area_m2,address,requested_datetime,details,status,created_at,updated_at) VALUES (?,?,'telegram',?,?,?,?,?,?,?,'awaiting_details',?,?)")
+    .bind(id,conversationId,name,phone,service,area,address,requested,details,t,t).run();
+  const summary = [
+    "🧹 НОВАЯ AI-ЗАЯВКА TRUESHINE",
+    "Канал: Telegram",
+    "Имя: " + (name || "не указано"),
+    "Телефон: " + (phone || "не указан"),
+    "Услуга: " + (service || "не указана"),
+    "Площадь: " + (area ? area + " м²" : "не указана"),
+    "Адрес: " + (address || "не указан"),
+    "Дата/время: " + (requested || "не указаны"),
+    "Детали: " + (details || "—"),
+    "ID заявки: " + id,
+    "Статус: ожидает проверки менеджером; заказ не подтверждён."
+  ].join("\n");
+  const notified = await telegramAINotifyAdmins(env,summary);
+  return { id, notified };
+}
+async function handleTelegramAIMessage(env, message, update) {
+  if (!env.OPENAI_API_KEY) {
+    await sendTelegramChat(env,message.chat.id,"Сейчас AI-консультант временно недоступен. Оставьте номер телефона или позвоните нам: +375 33 684-88-44.");
+    return;
+  }
+  await ensureTelegramAIStorage(env);
+  const chatId = String(message.chat.id), userText = String(message.text || "").trim().slice(0,4000);
+  if (!userText) return;
+  const eventKey = String(update?.update_id ?? (chatId + ":" + message.message_id));
+  const existing = await env.DB.prepare("SELECT id,status FROM ai_webhook_events WHERE channel='telegram' AND provider_event_id=? LIMIT 1").bind(eventKey).first();
+  if (existing && existing.status === "processed") return;
+  if (!existing) {
+    await env.DB.prepare("INSERT INTO ai_webhook_events (id,channel,provider_event_id,received_at,status) VALUES (?,'telegram',?,?,'received')")
+      .bind(crypto.randomUUID(),eventKey,new Date().toISOString()).run();
+  }
+  const conversationId = await telegramAIConversation(env,chatId), now = new Date().toISOString();
+  const providerMessageId = "tg:" + chatId + ":" + String(message.message_id || eventKey);
+  const prior = await env.DB.prepare("SELECT id FROM ai_messages WHERE channel='telegram' AND provider_message_id=?").bind(providerMessageId).first();
+  if (prior) return;
+  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'telegram','inbound',?,?,?)")
+    .bind(crypto.randomUUID(),conversationId,userText,providerMessageId,now).run();
+  const history = await env.DB.prepare("SELECT direction,body FROM ai_messages WHERE conversation_id=? ORDER BY created_at DESC LIMIT 16").bind(conversationId).all();
+  const messages = (history.results || []).reverse().map(x => ({ role:x.direction === "inbound" ? "user" : "assistant", content:x.body }));
+  const tools = [{
+    type:"function",
+    function:{
+      name:"submit_order_request",
+      description:"Создать предварительную заявку только если клиент явно хочет заказать услугу или просит оформить заявку. Не создавать заявку только из-за вопроса о цене. Неизвестные данные передавай пустыми строками, area_m2=0.",
+      parameters:{
+        type:"object",
+        properties:{
+          customer_name:{type:"string"},phone:{type:"string"},service:{type:"string"},
+          area_m2:{type:"number"},address:{type:"string"},requested_datetime:{type:"string"},details:{type:"string"}
+        },
+        required:["customer_name","phone","service","area_m2","address","requested_datetime","details"],
+        additionalProperties:false
+      }
+    }
+  }];
+  const system = SYSTEM_PROMPT + "\n\nТы работаешь в Telegram TrueShine. Задавай только один уточняющий вопрос за раз. Не утверждай, что заказ подтверждён. Для оформления сначала собери контактные данные и параметры; при явной просьбе клиента создать заявку вызови submit_order_request. Стоимость и свободное время окончательно подтверждает менеджер.";
+  const response = await fetch("https://api.openai.com/v1/chat/completions",{
+    method:"POST",
+    headers:{Authorization:"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},
+    body:JSON.stringify({model:env.OPENAI_MODEL || "gpt-4.1-mini",temperature:0.3,max_tokens:650,messages:[{role:"system",content:system},...messages],tools,tool_choice:"auto"})
+  });
+  if (!response.ok) {
+    await env.DB.prepare("UPDATE ai_webhook_events SET status='failed',processed_at=?,error_code=? WHERE channel='telegram' AND provider_event_id=?")
+      .bind(new Date().toISOString(),"openai_http_"+response.status,eventKey).run();
+    await sendTelegramChat(env,chatId,"Извините, сейчас не удалось подготовить ответ. Попробуйте ещё раз немного позже или позвоните нам: +375 33 684-88-44.");
+    return;
+  }
+  const payload = await response.json(), choice = payload.choices?.[0]?.message;
+  if (!choice) throw new Error("OpenAI returned an empty Telegram response");
+  let answer = String(choice.content || "").trim(), order = null;
+  const call = (choice.tool_calls || []).find(x => x.function?.name === "submit_order_request");
+  if (call) {
+    let fields = {};
+    try { fields = JSON.parse(call.function.arguments || "{}"); } catch { fields = {}; }
+    order = await telegramAICreateRequest(env,conversationId,fields);
+    const toolMessages = messages.concat([
+      {role:"assistant",content:choice.content || null,tool_calls:[call]},
+      {role:"tool",tool_call_id:call.id,content:JSON.stringify({request_created:true,request_id:order.id,manager_notified:order.notified,order_confirmed:false})}
+    ]);
+    const followup = await fetch("https://api.openai.com/v1/chat/completions",{
+      method:"POST",headers:{Authorization:"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},
+      body:JSON.stringify({model:env.OPENAI_MODEL || "gpt-4.1-mini",temperature:0.3,max_tokens:400,messages:[{role:"system",content:system},...toolMessages]})
+    });
+    if (followup.ok) {
+      const followData = await followup.json();
+      answer = String(followData.choices?.[0]?.message?.content || "").trim();
+    }
+    if (!answer) answer = "Спасибо! Я передал вашу заявку менеджеру TrueShine. Менеджер уточнит стоимость и возможность выбранного времени. Пока заказ не считается подтверждённым.";
+  }
+  if (!answer) answer = "Подскажите, пожалуйста, немного подробнее, чтобы я мог помочь.";
+  const sent = await sendTelegramChat(env,chatId,answer);
+  await env.DB.prepare("INSERT INTO ai_messages (id,conversation_id,channel,direction,body,provider_message_id,created_at) VALUES (?,?,'telegram','outbound',?,?,?)")
+    .bind(crypto.randomUUID(),conversationId,answer,"tg:"+chatId+":"+String(sent.result?.message_id || crypto.randomUUID()),new Date().toISOString()).run();
+  await env.DB.prepare("UPDATE ai_conversations SET updated_at=? WHERE id=?").bind(new Date().toISOString(),conversationId).run();
+  await env.DB.prepare("UPDATE ai_webhook_events SET status='processed',processed_at=? WHERE channel='telegram' AND provider_event_id=?")
+    .bind(new Date().toISOString(),eventKey).run();
+}
+
 async function notifyCustomer(env, customer, subject, message) {
   const result = { email: "skipped", telegram: "skipped" };
   if (customer.email && env.RESEND_API_KEY && env.RESEND_FROM_EMAIL) {
