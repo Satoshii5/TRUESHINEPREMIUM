@@ -451,7 +451,7 @@ const AI_ADMIN_HTML = `<!doctype html>
 </style></head><body><div class="brand">TRUESHINE PREMIUM · MINSK</div><h1>AI Manager — рабочая панель</h1>
 <section class="card" id="login"><b>Защищённый вход</b><p class="muted">Введите CRM_ADMIN_TOKEN из секретов Cloudflare. Токен остаётся только в памяти этой страницы.</p><input id="token" type="password" autocomplete="off" placeholder="Токен администратора"><button id="connect">Войти</button><p id="loginmsg" class="muted"></p></section>
 <section id="app" class="hidden"><div class="row"><div class="card"><div class="muted">Диалогов</div><h2 id="conversationCount">—</h2></div><div class="card"><div class="muted">AI-заявок</div><h2 id="requestCount">—</h2></div><div class="card"><div class="muted">Клиентов CRM</div><h2 id="customerCount">—</h2></div></div>
-<div class="tabs"><button data-tab="conversations" class="secondary">Диалоги</button><button data-tab="requests" class="secondary">Заявки</button><button data-tab="customers" class="secondary">Клиенты</button></div>
+<div class="tabs"><button data-tab="conversations" class="secondary">Диалоги</button><button data-tab="requests" class="secondary">Заявки</button><button data-tab="customers" class="secondary">Клиенты</button><button data-tab="director" class="secondary">ИИ-директор</button></div>
 <div class="card"><div class="row"><h2 id="heading">Диалоги</h2><select id="filter"><option value="">Все статусы</option><option value="awaiting_details">Ожидают уточнения</option><option value="approved">Одобрены</option><option value="rejected">Отклонены</option></select><button id="refresh" class="secondary">Обновить</button></div><div id="content" class="muted">Загрузка…</div></div>
 <div id="messagesModal" class="card hidden"><div class="row"><h2>История диалога</h2><button id="closeMessages" class="secondary">Закрыть</button></div><div id="messages"></div></div>
 </section>
@@ -461,7 +461,73 @@ async function api(path,opts={}){const r=await fetch(path,{...opts,headers:{"Aut
 function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n}
 function showError(e){$("content").textContent=e.message;$("content").className="error"}
 async function refresh(){try{const s=await api("/ai-admin/summary");$("conversationCount").textContent=s.conversations;$("requestCount").textContent=s.requests;$("customerCount").textContent=s.customers;await loadTab()}catch(e){showError(e)}}
-async function loadTab(){try{$("heading").textContent=tab==="conversations"?"Диалоги клиентов":tab==="requests"?"Заявки клиентов":"Клиенты и статусы";$("filter").classList.toggle("hidden",tab!=="requests");const path=tab==="conversations"?"/ai-admin/conversations":tab==="requests"?"/ai-admin/requests"+($("filter").value?"?status="+encodeURIComponent($("filter").value):""):"/ai-admin/customers";const d=await api(path);const list=tab==="conversations"?d.conversations:tab==="requests"?d.requests:d.customers;$("content").replaceChildren();if(!list.length){$("content").textContent="Записей пока нет.";return}for(const q of list){const card=el("article","item"),title=el("h3","",tab==="conversations"?(q.customer_name||"Диалог")+" · "+q.channel:tab==="requests"?(q.customer_name||"Клиент без имени")+" · "+(q.service||"Услуга не указана"):(q.name||"Клиент")+" · "+(q.phone||""));const meta=el("p","muted",tab==="conversations"?["Последнее сообщение: "+(q.last_message||"—"),"Обновлён: "+q.updated_at,"Сообщений: "+q.message_count,"Статус: "+q.status].join(" | "):tab==="requests"?["Телефон: "+(q.phone||"—"),"Площадь: "+(q.area_m2?q.area_m2+" м²":"—"),"Адрес: "+(q.address||"—"),"Когда: "+(q.requested_datetime||"—"),"Канал: "+q.channel,"Статус: "+q.status,"Детали: "+(q.details||"—")].join(" | "):["Телефон: "+q.phone,"Email: "+(q.email||"—"),"Статус клиента: "+(q.client_status||"Новый"),"Оплаченных заказов: "+q.paid_orders,"Telegram привязан: "+(q.telegram_chat_id?"да":"нет")].join(" | "));card.append(title,meta);if(tab==="conversations"){const b=el("button","secondary","Открыть переписку");b.onclick=()=>loadMessages(q.id);card.append(b)}if(tab==="requests"){const actions=el("div","row");for(const [label,decision,cls] of [["Принять в работу","approve",""],["Отклонить","reject","danger"],["Запросить данные","request_info","secondary"]]){const b=el("button",cls,label);b.onclick=async()=>{try{await api("/ai-admin/requests/"+q.id+"/decision",{method:"POST",body:JSON.stringify({decision,actor_id:"admin"})});await refresh()}catch(e){alert(e.message)}};actions.append(b)}card.append(actions)}$("content").append(card)}}catch(e){showError(e)}}
+async function loadTab(){
+ try{
+  $("content").replaceChildren();
+  if(tab==="director"){
+   $("heading").textContent="ИИ-директор";
+   $("filter").classList.add("hidden");
+   const d=await api("/ai-admin/director"),m=d.metrics;
+   const money=v=>(Number(v||0)/100).toLocaleString("ru-RU",{minimumFractionDigits:2,maximumFractionDigits:2})+" BYN";
+   const metrics=el("div","detail",
+    "Период: последние 30 дней\n"+
+    "Оплаченных заказов: "+m.paid_orders_30d+"\n"+
+    "Полученная выручка: "+money(m.paid_revenue_minor_30d)+"\n"+
+    "Средний оплаченный чек: "+money(m.average_paid_order_minor_30d)+"\n"+
+    "Клиентов в CRM: "+m.customers_total+"\n"+
+    "Новых клиентов за 30 дней: "+m.new_customers_30d+"\n"+
+    "Расходы, внесённые за текущий месяц: "+money(m.expenses_current_month_minor)+"\n"+
+    "Остаток выручки после внесённых расходов: "+money(m.simple_remainder_minor)+"\n"+
+    "Важно: это не чистая прибыль; учтены только расходы, внесённые в AI Manager."
+   );
+   $("content").append(metrics);
+   const analyze=el("button","","Сформировать анализ ИИ-директора");
+   const analysis=el("div","detail","Нажмите кнопку, чтобы получить управленческий анализ.");
+   analyze.onclick=async()=>{analyze.disabled=true;analyze.textContent="Анализирую…";try{const result=await api("/ai-admin/director/analyze",{method:"POST",body:"{}"});analysis.textContent=result.analysis||"Недостаточно данных."}catch(e){analysis.textContent=e.message}finally{analyze.disabled=false;analyze.textContent="Сформировать анализ ИИ-директора"}};
+   $("content").append(analyze,analysis);
+   const form=el("div","item"),formTitle=el("h3","","Добавить расход бизнеса");
+   const category=el("input");category.placeholder="Категория (например, транспорт)";category.maxLength=80;
+   const amount=el("input");amount.type="number";amount.step="0.01";amount.min="0.01";amount.placeholder="Сумма, BYN";
+   const date=el("input");date.type="date";date.value=new Date().toISOString().slice(0,10);
+   const description=el("input");description.placeholder="Комментарий к расходу";description.maxLength=500;
+   const add=el("button","","Сохранить расход");
+   add.onclick=async()=>{try{await api("/ai-admin/expenses",{method:"POST",body:JSON.stringify({category:category.value,amount:amount.value,occurred_on:date.value,description:description.value,actor_id:"admin"})});await loadTab()}catch(e){alert(e.message)}};
+   form.append(formTitle,category,amount,date,description,add);
+   $("content").append(form);
+   const expenseData=await api("/ai-admin/expenses");
+   const expenseTitle=el("h3","","Последние расходы");
+   $("content").append(expenseTitle);
+   if(!expenseData.expenses.length){$("content").append(el("p","muted","Расходы ещё не внесены."))}
+   for(const item of expenseData.expenses.slice(0,10)){
+    $("content").append(el("p","muted",item.occurred_on+" · "+item.category+" · "+money(item.amount_minor)+" · "+(item.description||"—")));
+   }
+   return;
+  }
+  $("heading").textContent=tab==="conversations"?"Диалоги клиентов":tab==="requests"?"Заявки клиентов":"Клиенты и статусы";
+  $("filter").classList.toggle("hidden",tab!=="requests");
+  const path=tab==="conversations"?"/ai-admin/conversations":tab==="requests"?"/ai-admin/requests"+($("filter").value?"?status="+encodeURIComponent($("filter").value):""):"/ai-admin/customers";
+  const d=await api(path);
+  const list=tab==="conversations"?d.conversations:tab==="requests"?d.requests:d.customers;
+  if(!list.length){$("content").textContent="Записей пока нет.";return}
+  for(const q of list){
+   const card=el("article","item");
+   const title=el("h3","",tab==="conversations"?(q.customer_name||"Диалог")+" · "+q.channel:tab==="requests"?(q.customer_name||"Клиент без имени")+" · "+(q.service||"Услуга не указана"):(q.name||"Клиент")+" · "+(q.phone||""));
+   const meta=el("p","muted",tab==="conversations"?["Последнее сообщение: "+(q.last_message||"—"),"Обновлён: "+q.updated_at,"Сообщений: "+q.message_count,"Статус: "+q.status].join(" | "):tab==="requests"?["Телефон: "+(q.phone||"—"),"Площадь: "+(q.area_m2?q.area_m2+" м²":"—"),"Адрес: "+(q.address||"—"),"Когда: "+(q.requested_datetime||"—"),"Канал: "+q.channel,"Статус: "+q.status,"Детали: "+(q.details||"—")].join(" | "):["Телефон: "+q.phone,"Email: "+(q.email||"—"),"Статус клиента: "+(q.client_status||"Новый"),"Оплаченных заказов: "+q.paid_orders,"Telegram привязан: "+(q.telegram_chat_id?"да":"нет")].join(" | "));
+   card.append(title,meta);
+   if(tab==="conversations"){const b=el("button","secondary","Открыть переписку");b.onclick=()=>loadMessages(q.id);card.append(b)}
+   if(tab==="requests"){
+    const actions=el("div","row");
+    for(const [label,decision,cls] of [["Принять в работу","approve",""],["Отклонить","reject","danger"],["Запросить данные","request_info","secondary"]]){
+     const b=el("button",cls,label);
+     b.onclick=async()=>{try{await api("/ai-admin/requests/"+q.id+"/decision",{method:"POST",body:JSON.stringify({decision,actor_id:"admin"})});await refresh()}catch(e){alert(e.message)}};
+     actions.append(b);
+    }
+    card.append(actions);
+   }
+   $("content").append(card);
+  }
+ }catch(e){showError(e)}
+}
 async function loadMessages(id){try{const d=await api("/ai-admin/conversations/"+id+"/messages");$("messages").replaceChildren();for(const m of d.messages){const block=el("div","detail",(m.direction==="inbound"?"Клиент":"TrueShine")+" · "+m.created_at+"\n"+m.body);$("messages").append(block)}$("messagesModal").classList.remove("hidden")}catch(e){alert(e.message)}}
 $("connect").onclick=async()=>{token=$("token").value.trim();try{await api("/ai-admin/summary");$("login").classList.add("hidden");$("app").classList.remove("hidden");await refresh()}catch(e){token="";$("loginmsg").textContent=e.message;$("loginmsg").className="error"}};
 document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{tab=b.dataset.tab;loadTab()});$("refresh").onclick=refresh;$("filter").onchange=loadTab;$("closeMessages").onclick=()=>$("messagesModal").classList.add("hidden");
