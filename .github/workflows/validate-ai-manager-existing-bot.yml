@@ -1,0 +1,30 @@
+name: Validate existing Telegram bot AI integration
+
+on:
+  push:
+    branches:
+      - ai-manager-existing-bot-integration
+    paths:
+      - "worker.js"
+      - ".github/workflows/validate-ai-manager-existing-bot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: ai-manager-existing-bot-integration
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Validate Worker JavaScript syntax
+        run: node --check worker.js
+      - name: Confirm AI is feature-flagged
+        run: grep -q 'TELEGRAM_AI_ENABLED' worker.js
