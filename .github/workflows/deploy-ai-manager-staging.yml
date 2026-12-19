@@ -32,6 +32,9 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Validate JavaScript syntax
+        run: node --check worker-ai-manager-staging.js
+
       - name: Verify staging configuration
         shell: bash
         run: |
