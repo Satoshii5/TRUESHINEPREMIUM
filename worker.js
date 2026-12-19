@@ -822,9 +822,20 @@ export default {
           const pipeline=await env.DB.prepare("SELECT status,COUNT(*) AS total FROM orders WHERE created_at>=? GROUP BY status").bind(since).all();
           const leads=await env.DB.prepare("SELECT channel,COUNT(*) AS total FROM ai_conversations WHERE created_at>=? GROUP BY channel").bind(since).all();
           const requests=await env.DB.prepare("SELECT status,COUNT(*) AS total FROM ai_order_requests WHERE created_at>=? GROUP BY status").bind(since).all();
-          let expensesAvailable=false;
-          try { const check=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('expenses','business_expenses') LIMIT 1").first(); expensesAvailable=!!check; } catch {}
-          return json({periodDays:30,sales:{orders:Number(sales?.orders||0),bookedByn:Number(sales?.booked_minor||0)/100,paidByn:Number(sales?.paid_minor||0)/100,pipeline:pipeline.results||[]},leads:leads.results||[],requests:requests.results||[],expensesAvailable,agents:[{id:"director",name:"ИИ-директор",status:"active_read_only"},{id:"sales",name:"ИИ-продавец",status:"inbox_ready_auto_reply_controlled"},{id:"marketing",name:"ИИ-маркетолог",status:"metrics_ready_campaign_drafts_manual"},{id:"analyst",name:"ИИ-аналитик",status:expensesAvailable?"sales_and_expenses_schema_detected":"sales_ready_expenses_not_connected"},{id:"developer",name:"ИИ-разработчик",status:"github_ci_and_pr_workflow"}]},200,origin);
+          let expensesAvailable=false,expensesMinor=0;
+          try { const expense=await env.DB.prepare("SELECT COALESCE(SUM(amount_minor),0) AS total FROM ai_business_expenses WHERE occurred_on>=?").bind(since.slice(0,10)).first(); expensesAvailable=true; expensesMinor=Number(expense?.total||0); } catch {}
+          const paidByn=Number(sales?.paid_minor||0)/100, expensesByn=expensesMinor/100;
+          return json({periodDays:30,sales:{orders:Number(sales?.orders||0),bookedByn:Number(sales?.booked_minor||0)/100,paidByn,pipeline:pipeline.results||[]},finance:{expensesByn,operatingRemainderByn:paidByn-expensesByn,expensesAvailable},leads:leads.results||[],requests:requests.results||[],expensesAvailable,agents:[{id:"director",name:"ИИ-директор",status:"active_read_only"},{id:"sales",name:"ИИ-продавец",status:"inbox_ready_auto_reply_controlled"},{id:"marketing",name:"ИИ-маркетолог",status:"campaign_drafts_ready_manual_publish"},{id:"analyst",name:"ИИ-аналитик",status:expensesAvailable?"sales_and_expenses_ready":"awaiting_expense_ledger_migration"},{id:"developer",name:"ИИ-разработчик",status:"github_ci_and_pr_workflow"}]},200,origin);
+        }
+        if (url.pathname === "/crm/ai/expenses" && request.method === "GET") {
+          try { const rows=await env.DB.prepare("SELECT id,category,amount_minor,currency,occurred_on,description,source_reference,created_by,created_at FROM ai_business_expenses ORDER BY occurred_on DESC LIMIT 200").all(); return json({expenses:rows.results||[]},200,origin); }
+          catch { return json({expenses:[],migrationRequired:true},200,origin); }
+        }
+        if (url.pathname === "/crm/ai/expenses" && request.method === "POST") {
+          const category=String(body.category||"").trim().slice(0,80), amount=Number(body.amountMinor), occurred=String(body.occurredOn||"").trim(), description=String(body.description||"").trim().slice(0,500), source=String(body.sourceReference||"").trim().slice(0,160);
+          if(!category||!Number.isSafeInteger(amount)||amount<0||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(occurred)) return json({error:"Category, non-negative amountMinor and YYYY-MM-DD date are required"},400,origin);
+          try { const id=crypto.randomUUID(),now=new Date().toISOString(); await env.DB.prepare("INSERT INTO ai_business_expenses (id,category,amount_minor,currency,occurred_on,description,source_reference,created_by,created_at) VALUES (?,?,?,'BYN',?,?,?,?,?)").bind(id,category,amount,occurred,description,source,"crm-admin",now).run(); await env.DB.prepare("INSERT INTO ai_admin_audit (id,actor_id,action,entity_type,entity_id,after_json,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),"crm-admin","expense_created","expense",id,JSON.stringify({category,amountMinor:amount,occurredOn:occurred}),now).run(); return json({ok:true,id},201,origin); }
+          catch { return json({error:"Expense ledger is not available. Apply the approved AI operations migration first."},503,origin); }
         }
         if (url.pathname === "/crm/ai/marketing/draft" && request.method === "POST") {
           if (!env.OPENAI_API_KEY) return json({error:"Marketing AI is not configured"},503,origin);
