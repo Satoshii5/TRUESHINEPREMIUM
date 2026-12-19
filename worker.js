@@ -826,6 +826,20 @@ export default {
           try { const check=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('expenses','business_expenses') LIMIT 1").first(); expensesAvailable=!!check; } catch {}
           return json({periodDays:30,sales:{orders:Number(sales?.orders||0),bookedByn:Number(sales?.booked_minor||0)/100,paidByn:Number(sales?.paid_minor||0)/100,pipeline:pipeline.results||[]},leads:leads.results||[],requests:requests.results||[],expensesAvailable,agents:[{id:"director",name:"ИИ-директор",status:"active_read_only"},{id:"sales",name:"ИИ-продавец",status:"inbox_ready_auto_reply_controlled"},{id:"marketing",name:"ИИ-маркетолог",status:"metrics_ready_campaign_drafts_manual"},{id:"analyst",name:"ИИ-аналитик",status:expensesAvailable?"sales_and_expenses_schema_detected":"sales_ready_expenses_not_connected"},{id:"developer",name:"ИИ-разработчик",status:"github_ci_and_pr_workflow"}]},200,origin);
         }
+        if (url.pathname === "/crm/ai/marketing/draft" && request.method === "POST") {
+          if (!env.OPENAI_API_KEY) return json({error:"Marketing AI is not configured"},503,origin);
+          const service=String(body.service||"").trim().slice(0,160);
+          const objective=String(body.objective||"").trim().slice(0,500);
+          const audience=String(body.audience||"").trim().slice(0,300);
+          if(!service||!objective) return json({error:"Service and campaign objective are required"},400,origin);
+          const response=await fetch("https://api.openai.com/v1/responses",{method:"POST",headers:{"Authorization":"Bearer "+env.OPENAI_API_KEY,"Content-Type":"application/json"},body:JSON.stringify({model:env.OPENAI_MODEL||"gpt-4.1-mini",instructions:"Ты — ИИ-маркетолог клининговой компании TrueShine в Минске. Подготовь практичный черновик рекламной кампании на русском языке: позиционирование, сегмент аудитории, оффер без выдуманных скидок/цен/гарантий, 3 варианта рекламного текста, CTA, идеи визуала, каналы, тестовый план и KPI. Не публикуй рекламу и не назначай рекламный бюджет. Не придумывай кейсы, сертификаты, отзывы, цифры и свободные мощности. Если нет подтверждённого прайса, не указывай цену. Верни структурированный и компактный результат.",input:[{role:"user",content:"Услуга: "+service+"\nЦель: "+objective+"\nАудитория: "+(audience||"Предложи подходящую аудиторию") }],max_output_tokens:1000})});
+          const data=await response.json();
+          if(!response.ok) return json({error:"Marketing draft generation failed"},502,origin);
+          let draft=data.output_text||"";
+          if(!draft&&Array.isArray(data.output)) for(const item of data.output) for(const part of (item.content||[])) if(part.type==="output_text") draft+=part.text||"";
+          if(!draft) return json({error:"Marketing draft was empty"},502,origin);
+          return json({ok:true,draft:draft.slice(0,10000),requiresApproval:true},200,origin);
+        }
         if (url.pathname === "/crm/ai/audit" && request.method === "GET") {
           const limit=Math.max(1,Math.min(100,Number(url.searchParams.get("limit")||30)||30));
           try { const rows=await env.DB.prepare("SELECT id,actor_id,action,entity_type,entity_id,before_json,after_json,created_at FROM ai_admin_audit ORDER BY created_at DESC LIMIT ?").bind(limit).all(); return json({events:rows.results||[]},200,origin); }
