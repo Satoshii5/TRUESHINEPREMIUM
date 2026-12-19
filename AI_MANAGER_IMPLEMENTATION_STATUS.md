@@ -43,3 +43,7 @@ Keep this pull request in draft until the remaining approval flow, price source,
 - Changes are on `feature/true-shine-ai-manager-plan` and included in draft PR #4. They are not merged or deployed.
 - The migration has not been applied to the production D1 database. The new inbox endpoints depend on the existing AI conversation tables created by the AI service; a production rollout still requires staging validation and controlled deployment.
 - Still outstanding: write-side handoff/reply/decision endpoints, durable outbox integration and retry worker, end-to-end tests with D1 and channel mocks, authoritative price catalogue, and Meta account connection.
+
+- Added `AI_DIRECTOR_OPERATING_SYSTEM.md` with role definitions, autonomy boundaries, data-quality rules, privacy requirements and the daily owner-report format. Historical business figures are explicitly marked as unverified.
+- Added a link from the existing CRM toolbar to the separate AI Inbox.
+- GitHub Actions validation completed successfully on the latest workflow commit: Worker JavaScript syntax, both CRM page scripts, migration idempotency, preservation of a legacy data sentinel, and default-OFF automation flags all passed. This is repository-level validation, not a live Cloudflare/D1 end-to-end test.
