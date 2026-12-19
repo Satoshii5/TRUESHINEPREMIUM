@@ -197,7 +197,7 @@ async function telegramAIConversation(env, chatId) {
 async function telegramAINotifyAdmins(env, summary) {
   if (!env.TELEGRAM_BOT_TOKEN) return false;
   const ids = String(env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(x => /^\d+$/.test(x));
-  const recipients = ids.length ? [...new Set(ids)] : (env.TELEGRAM_CHAT_ID ? [String(env.TELEGRAM_CHAT_ID)] : []);
+  const recipients = [...new Set([...ids, ...(env.TELEGRAM_CHAT_ID ? [String(env.TELEGRAM_CHAT_ID)] : [])])];
   if (!recipients.length) return false;
   let delivered = false;
   for (const id of recipients) {
@@ -270,7 +270,7 @@ async function handleTelegramAIMessage(env, message, update) {
     type:"function",
     function:{
       name:"submit_order_request",
-      description:"Создать предварительную заявку только если клиент явно хочет заказать услугу или просит оформить заявку. Не создавать заявку только из-за вопроса о цене. Неизвестные данные передавай пустыми строками, area_m2=0.",
+      description:"Создать предварительную заявку только если клиент явно хочет заказать услугу или просит оформить заявку И уже сообщил имя, действующий номер телефона и услугу. Не создавать заявку только из-за вопроса о цене. Адрес и желаемое время уточняй по возможности; неизвестные необязательные данные передавай пустыми строками, area_m2=0.",
       parameters:{
         type:"object",
         properties:{
@@ -301,6 +301,15 @@ async function handleTelegramAIMessage(env, message, update) {
   if (call) {
     let fields = {};
     try { fields = JSON.parse(call.function.arguments || "{}"); } catch { fields = {}; }
+    const cleanPhone = normalizePhone(fields.phone);
+    const missingQuestion = !String(fields.customer_name || "").trim()
+      ? "Как к вам обращаться?"
+      : (!/^\\d{7,15}$/.test(cleanPhone)
+        ? "Укажите, пожалуйста, действующий номер телефона в международном формате, например +375..."
+        : (!String(fields.service || "").trim() ? "Какую услугу TrueShine вы хотите заказать?" : ""));
+    if (missingQuestion) {
+      answer = missingQuestion;
+    } else {
     order = await telegramAICreateRequest(env,conversationId,fields);
     const toolMessages = messages.concat([
       {role:"assistant",content:choice.content || null,tool_calls:[call]},
@@ -315,6 +324,7 @@ async function handleTelegramAIMessage(env, message, update) {
       answer = String(followData.choices?.[0]?.message?.content || "").trim();
     }
     if (!answer) answer = "Спасибо! Я передал вашу заявку менеджеру TrueShine. Менеджер уточнит стоимость и возможность выбранного времени. Пока заказ не считается подтверждённым.";
+    }
   }
   if (!answer) answer = "Подскажите, пожалуйста, немного подробнее, чтобы я мог помочь.";
   const sent = await sendTelegramChat(env,chatId,answer);
